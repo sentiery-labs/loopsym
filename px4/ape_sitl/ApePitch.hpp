@@ -20,6 +20,8 @@ public:
 
 	enum Reason { NORMAL, GATE, STALE, INVALID, NONFINITE, GAMMA, XI, HEIGHT };
 
+	bool running() const { return _running; }
+
 	struct Result {
 		float output, candidate;
 		bool running;
@@ -30,7 +32,7 @@ public:
 
 	// Keep conversion fixed when varying only the observer gain. 0 retains
 	// the original previous-command behavior. N > 0 means u[k-N].
-	bool configure(float scale, int delay, float conversion = 200.f)
+	bool configure(float scale, int delay, float conversion = 200.f, bool tuned = false)
 	{
 		if (!(scale >= 50.f && scale <= 400.f && conversion >= 50.f && conversion <= 400.f)
 		    || delay < 0 || delay > max_delay) {
@@ -40,6 +42,7 @@ public:
 		_scale = scale;
 		_delay = delay;
 		_conversion = conversion;
+		_tuned = tuned;
 		reset();
 		return true;
 	}
@@ -72,10 +75,13 @@ public:
 
 		if (!_running) {
 			_running = true;
+			// Critical damping of the initial innovation dynamics for the
+			// reference pitch model (alpha = 4000). Adaptation stays active.
+			_x.gamma = _tuned ? 2.f * sqrtf(4000.f) : 0.f;
 			_x.q_hat = _prev_q = s.rate;
 			_prev_output = s.pid;
 			_x.v = s.drift + _conversion * s.pid;
-			return {s.pid, s.pid, true, 0.f, 0.f, NORMAL, NAN, NAN};
+			return {s.pid, s.pid, true, _x.gamma, 0.f, NORMAL, NAN, NAN};
 		}
 
 		// Pair the previous output with the latest CA residual before
@@ -91,11 +97,17 @@ public:
 		const float nominal = s.drift + _scale * cmd.value;
 		const int n = static_cast<int>(ceilf(s.dt / .0005f));
 		const float h = s.dt / static_cast<float>(n);
+		// The near-hover slope on sigma=0 at zero acceleration and
+		// integral is (Kp*lambda+Ki)/(Kp+Kd*lambda). Match MC_PITCH_P
+		// without scaling the measured rate, observer or validity checks.
+		constexpr float match = 6.5f * (6.f + .18f * 3.2f) / (6.f * 3.2f + .0001f);
+		const float error = _tuned ? match * s.error : s.error;
 
 		for (int i = 0; i < n; ++i) {
 			const float q = _prev_q + (s.rate - _prev_q) * (static_cast<float>(i) / static_cast<float>(n));
-			// The generated model uses zero reference and error = -angle.
-			const auto dx = generated::pitch(_x, -s.error, q, s.acceleration, nominal);
+			// Same estimated-acceleration input as icaect._dsc(estimated=True).
+			const float accel = _tuned ? _x.v + _x.xi : s.acceleration;
+			const auto dx = generated::pitch(_x, -error, q, accel, nominal);
 			_x.q_hat += h * dx.q_hat;
 			_x.xi += h * dx.xi;
 			_x.gamma += h * dx.gamma;
@@ -129,6 +141,6 @@ private:
 	static float bound(float v, float limit) { return fmaxf(-limit, fminf(limit, v)); }
 	generated::State<float> _x{};
 	float _prev_q{}, _prev_output{};
-	bool _running{false};
+	bool _running{false}, _tuned{false};
 };
 } // namespace loopsym

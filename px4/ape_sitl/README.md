@@ -51,3 +51,35 @@ bash run.sh "$HOME/PX4-Autopilot" "$HOME/loopsym-px4-116" shadow
 - `ApePitch.hpp`는 기준 자세를 각 표본 내에서 일정하다고 가정하고 최대 0.5 ms 간격의 전진 오일러로 내부 상태를 적분한다. 직전 명령에서 최신 `unallocated_torque[1]`을 뺀 값을 관측기에 사용한다. 시각이 정확히 일치하지 않을 수 있고 모터 동특성이 빠져 있는 추정값이다.
 - 제어 입력은 PX4 정규화 토크다. 1 단위당 200 rad/s²는 호버 부근의 임시 가정이다. [X500 모델](https://github.com/PX4/PX4-gazebo-models/blob/e05f4312d3f28aa621157610584a4870406cb6d3/models/x500_base/model.sdf)의 동체 관성을 사용하지만 전체 관성과 실제 전달 이득은 따로 식별해야 한다.
 - Windows에서 C++ 코어와 모의 메시지 연결을 시험할 수 있다. 실제 PX4 빌드와 Gazebo 실행 판정에는 Ubuntu의 `smoke` 결과가 필요하다.
+
+## X500 보정 실험
+
+저장소 루트에서 아래처럼 실행한다. 자동 비행은 `pymavlink`, 분석은 `numpy`, `pyulog`, `matplotlib`를 쓴다. PX4 통합 트리가 이미 있으면 같은 v1.16.0 오버레이인지 확인하고 Loopsym 헤더를 복사한다. `run.sh`는 세 헤더가 다르면 중단한다. 시뮬레이터는 한 번에 하나만 실행한다.
+
+```bash
+B="$HOME/px4-v116-baseline"
+A="$HOME/loopsym-px4-116"
+if test -f "$A/src/modules/mc_rate_control/ApePitch.hpp"; then
+  python3 px4/ape_sitl/prepare.py "$B" "$A" --upgrade || exit 1
+  cp px4/ape_sitl/{ApePitch,ApeAdapter,GeneratedApe}.hpp "$A/src/modules/mc_rate_control/"
+fi
+LOOPSYM_APE_TUNED=1 bash px4/ape_sitl/run.sh "$B" "$A" smoke
+LOOPSYM_APE_TUNED=1 bash px4/ape_sitl/run.sh "$B" "$A" pitch fly
+```
+
+| 환경변수 | 기본값 | 보정 시 기본값 | 단위와 범위 |
+|---|---:|---:|---|
+| `LOOPSYM_APE_TUNED` | 0 | 1 | 1이면 X500용 초기 상태와 입력 보정 사용 |
+| `LOOPSYM_APE_SCALE` | 200 | 153 | 관측기 공칭 가속도 계수, 50~400 |
+| `LOOPSYM_APE_DELAY` | 0 | 7 | 0은 기존 직전 명령 사용, 1~16은 k−N 표본 사용 |
+| `LOOPSYM_APE_CONVERSION` | 200 | 200 | PID 초기화와 후보 토크 환산 계수, 50~400 |
+| `LOOPSYM_APE_GATE` | 0 | 1 | 1이면 로컬 원점보다 0.5 m 초과 높을 때만 활성화 |
+| `LOOPSYM_APE_RESET_I` | 0 | 1 | 1이면 pitch 모드에서 APE가 활성화된 표본의 피치 PID 적분항만 초기화 |
+
+계수는 정규화 피치 토크 단위당 rad/s²이다. 모든 값은 정수이고 개별 설정이 보정 기본값보다 우선한다. 잘못된 설정에서는 PID로 복귀하며 `flight.py`는 요청 모드와 기동 모드가 다르면 이륙하지 않는다. 명령 이력은 직전 전송값과 최신 할당 잔차를 한 쌍으로 저장한다. 초기화 뒤에는 이력이 찰 때까지 가장 오래된 유효 쌍을 사용한다. 고도 조건은 평평한 X500 기본 월드와 이륙 지점의 로컬 원점을 전제한다.
+
+보정은 기준 모델의 `estimated=True` 방식으로 각 적분 단계에서 각가속도 입력에 `v + ξ`를 쓴다. 관측기의 초기 γ는 `2√4000`이다. 피치 오차에는 기준 모델의 슬라이딩 면 기울기를 PX4 `MC_PITCH_P=6.5`에 맞추는 계수를 곱한다. 측정 각속도, 실제 오차의 유효성 검사, PID 대비 ±0.08 제한과 γ 보호 한계는 유지한다. 이 수치는 저장소 기준 모델과 X500용이다. 모델의 α 또는 슬라이딩 면 계수를 바꾸면 함께 재검토한다.
+
+`debug_array`의 11~20번 슬롯은 순서대로 γ, ξ, 복귀 사유, 관측기에 사용한 할당 명령 추정값, 명령 경과 시간(s), 관측기 이득, 지연 설정, 환산 계수, 고도 조건 설정, 보정 설정이다. 사유 0은 정상, 1은 비행 조건 해제, 2는 신호 누락·노후 또는 적분 초기화 요청, 3은 입력 범위 이탈, 4는 비유한 내부 상태, 5는 γ 초과, 6은 |ξ| 초과, 7은 고도 조건 미충족이다. 초기화 표본은 초기화 직전 γ와 ξ를 기록한다. 21번 슬롯은 피치 PID 적분 초기화 설정, 22번은 실제 초기화 요청이다. `off`와 `shadow`에서는 적분기를 변경하지 않는다.
+
+기존 통합 트리에서는 `--upgrade`가 v1.16.0의 이전 Loopsym 연결 코드와 정확히 일치하는 경우에만 `MulticopterRateControl.cpp`의 연결 부분을 갱신한다. 다른 수정이 있으면 새 통합 트리를 사용한다. PID는 출력 계산 뒤 적분항을 갱신하므로 APE 활성 표본에서 그 갱신을 지우면 다음 PID 복귀 때 미사용 적분이 한꺼번에 적용되는 현상을 줄일 수 있다.

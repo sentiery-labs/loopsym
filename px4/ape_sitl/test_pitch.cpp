@@ -107,5 +107,26 @@ int main()
 	r = c.step(s, true);
 	assert(!r.running && r.output == s.pid && r.reason == ApePitch::GAMMA && r.gamma > 500.f);
 	assert(c.step(s, true).gamma == 0.f);
+
+	// Tuned X500 input conditioning. The two controllers see different
+	// measured acceleration but use the same substep estimate v + xi.
+	assert(c.configure(153.f, 7, 200.f, true));
+	assert(other.configure(153.f, 7, 200.f, true));
+	s = {.004f, .01f, 0.f, 0.f, 0.f, 0.f, 0.f, true};
+	for (int i = 0; i < 20; ++i) {
+		s.acceleration = 1.f;
+		auto first = c.step(s, true);
+		s.acceleration = -1.f;
+		auto second = other.step(s, true);
+		assert(first.running && second.running && first.output == second.output);
+		assert(first.gamma >= 126.f && first.gamma < 500.f);
+		if (i == 1) { assert(first.output > 0.f); }
+	}
+	c.stop(.01f, ApePitch::HEIGHT);
+	s.pid = -.02f;
+	r = c.step(s, true);
+	assert(r.output == s.pid && std::isnan(r.age) && r.gamma > 126.f);
+	s.acceleration = NAN;
+	assert(c.step(s, true).reason == ApePitch::INVALID);
 	return 0;
 }

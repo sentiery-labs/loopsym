@@ -27,7 +27,8 @@ def test_hover_peak_and_state_resets():
     f = dict(t=t, rt=t, tt=t, mt=t, it=t, dt_=t, theta=zeros, err=zeros, rate=zeros,
              torque=u, integral=zeros, motors=np.full((4, len(t)), .5), pid=zeros, sent=u,
              running=reason == 0, scale=zeros + 153, delay=zeros + 7, conversion=zeros + 200,
-             gate=zeros, tuned=zeros, gamma=zeros, xi=zeros, reason=reason, age=zeros + .028)
+             gate=zeros, tuned=zeros, gamma=zeros, xi=zeros, reason=reason, age=zeros + .028,
+             reset_i=zeros, reset_requested=zeros)
     row = metrics(f, "hover", (0, 10_000_000))
     assert row["peak_hz"] == pytest.approx(7.8)
     assert row["peak_5_20"] == pytest.approx(.03)
@@ -38,3 +39,24 @@ def test_hover_peak_and_state_resets():
     assert row["ape_at_limit_pct"] == 0
     f["motors"][3, -1] = .99
     assert metrics(f, "full", (0, 10_000_000))["motor_sat_pct"] == pytest.approx(.04)
+
+
+def test_hook_upgrade_accepts_only_legacy_overlay(tmp_path, monkeypatch):
+    from px4.ape_sitl import prepare
+
+    src = tmp_path / prepare.MODULE / "MulticopterRateControl.cpp"
+    src.parent.mkdir(parents=True)
+    original = ("\t_controller_status_pub.advertise();\n"
+                "\t\t\t\t_rate_control.update(rates, _rates_setpoint, angular_accel, dt, _maybe_landed || _landed);\n")
+    monkeypatch.setattr(prepare, "git", lambda *args: prepare.REV)
+    monkeypatch.setattr(prepare.subprocess, "check_output", lambda *args, **kw: original)
+    previous = prepare.rate_overlay(original, legacy=True)
+    src.write_text(previous + "// unrelated local edit\n")
+    with pytest.raises(ValueError, match="Unrecognized"):
+        prepare.upgrade_overlay(tmp_path)
+    assert src.read_text().endswith("// unrelated local edit\n")
+    src.write_text(previous)
+    prepare.upgrade_overlay(tmp_path)
+    prepare.upgrade_overlay(tmp_path)
+    assert src.read_text() == prepare.rate_overlay(original)
+    assert src.read_text().count("_rate_control.resetIntegral(1);") == 1

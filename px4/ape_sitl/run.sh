@@ -26,6 +26,10 @@ cd -- "$dst"
 module=src/modules/mc_rate_control
 grep -q 'LOOPSYM_APE_SITL' "$module/CMakeLists.txt"
 grep -q '_loopsym.update' "$module/MulticopterRateControl.cpp"
+if ! grep -q '_loopsym.reset_pitch_integral()' "$module/MulticopterRateControl.cpp"; then
+    echo "Old SITL hook. Run python3 $here/prepare.py $src $dst --upgrade and sync the three headers." >&2
+    exit 2
+fi
 for file in ApePitch.hpp ApeAdapter.hpp GeneratedApe.hpp; do
     cmp "$here/$file" "$module/$file"
 done

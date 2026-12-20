@@ -70,7 +70,8 @@ def load(path):
             out["dt_"] = d["timestamp"][select]
             for i, key in enumerate(("pid", "candidate", "sent", "residual", "running", "flying", "valid",
                                      "error", "accel", "dt", "limited", "gamma", "xi", "reason", "allocated",
-                                     "age", "scale", "delay", "conversion", "gate", "tuned")):
+                                     "age", "scale", "delay", "conversion", "gate", "tuned",
+                                     "reset_i", "reset_requested")):
                 out[key] = d[f"data[{i}]"][select]
     return out
 
@@ -111,20 +112,30 @@ def metrics(f, name, w):
     if "running" in f:
         dm = within(f["dt_"], w)
         row["ape_running_pct"] = 100 * np.mean(f["running"][dm] > 0)
-        row["ape_minus_pid_max"] = np.nanmax(np.abs(f["sent"][dm] - f["pid"][dm]))
-        row["ape_at_limit_pct"] = 100 * np.mean(np.abs(f["sent"][dm] - f["pid"][dm]) > .0799)
+        delta = f["sent"][dm] - f["pid"][dm]
+        if not np.isfinite(delta).all():
+            raise ValueError("Nonfinite pitch command or PID output")
+        row["ape_minus_pid_max"] = np.abs(delta).max()
+        row["ape_at_limit_pct"] = 100 * np.mean(np.abs(delta) > .0799)
         row.update(sent_mean=f["sent"][dm].mean(), pid_mean=f["pid"][dm].mean(),
-                   sent_minus_pid_mean=(f["sent"][dm] - f["pid"][dm]).mean())
+                   sent_minus_pid_mean=delta.mean(), sent_minus_pid_rms=np.sqrt(np.mean(delta**2)))
         if f["scale"][0] > 0:  # earlier logs have zero-filled diagnostic slots
-            for key in ("scale", "delay", "conversion", "gate", "tuned"):
+            for key in ("scale", "delay", "conversion", "gate", "tuned", "reset_i"):
                 row[key] = f[key][0]
             reason = f["reason"][dm]
             active = (f["running"][dm] > 0)
             age = f["age"][dm][active]
+            row["reset_requested_pct"] = 100 * np.mean(f["reset_requested"][dm] > 0)
             row.update(gamma_max=f["gamma"][dm].max(), xi_abs_max=np.abs(f["xi"][dm]).max(),
                        gamma_resets=int((reason == 5).sum()), state_resets=int(np.isin(reason, [4, 5, 6]).sum()),
                        invalid_samples=int(np.isin(reason, [2, 3]).sum()),
                        command_age_ms=1000 * np.nanmedian(age) if np.isfinite(age).any() else np.nan)
+            if name == "landing" and active.any():
+                # Last active sample to first PID-only sample, independent of contact timing.
+                last = np.flatnonzero(active)[-1]
+                if last + 1 < len(active):
+                    row["handover_step"] = abs(np.diff(f["sent"][dm][last:last+2])[0])
+                    row["handover_integral"] = np.interp(f["dt_"][dm][last], f["it"], f["integral"])
     if name in ("north", "back"):
         pm = within(f["pt"], w)
         x, t = f["x"][pm], (f["pt"][pm] - w[0]) * 1e-6

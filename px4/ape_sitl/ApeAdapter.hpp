@@ -30,18 +30,22 @@ public:
 		const bool x500 = model && (!std::strcmp(model, "gz_x500") || !std::strcmp(model, "x500"));
 		_apply = mode && !std::strcmp(mode, "pitch");
 		_enabled = !vtol && x500 && mode && (_apply || !std::strcmp(mode, "shadow"));
-		_scale = setting("LOOPSYM_APE_SCALE", 200);
-		_delay = setting("LOOPSYM_APE_DELAY", 0);
+		_tuned = setting("LOOPSYM_APE_TUNED", 0);
+		_scale = setting("LOOPSYM_APE_SCALE", _tuned ? 153 : 200);
+		_delay = setting("LOOPSYM_APE_DELAY", _tuned ? 7 : 0);
 		_conversion = setting("LOOPSYM_APE_CONVERSION", 200);
-		_gate = setting("LOOPSYM_APE_GATE", 0);
+		_gate = setting("LOOPSYM_APE_GATE", _tuned ? 1 : 0);
+		_reset_i = setting("LOOPSYM_APE_RESET_I", _tuned ? 1 : 0);
 
-		if (_enabled && (!_core.configure(static_cast<float>(_scale), _delay, static_cast<float>(_conversion))
-				 || (_gate != 0 && _gate != 1))) {
+		if (_enabled && ((_tuned != 0 && _tuned != 1)
+				 || !_core.configure(static_cast<float>(_scale), _delay, static_cast<float>(_conversion), _tuned == 1)
+				 || (_gate != 0 && _gate != 1) || (_reset_i != 0 && _reset_i != 1))) {
 			PX4_ERR("Invalid LOOPSYM_APE settings, using PID");
 			_enabled = false;
 		}
 
-		PX4_INFO("LOOPSYM_APE scale=%d delay=%d conversion=%d gate=%d", _scale, _delay, _conversion, _gate);
+		PX4_INFO("LOOPSYM_APE scale=%d delay=%d conversion=%d gate=%d tuned=%d reset_i=%d",
+			 _scale, _delay, _conversion, _gate, _tuned, _reset_i);
 		PX4_INFO("LOOPSYM_APE mode=%s", _enabled ? (_apply ? "pitch" : "shadow") : "off");
 
 		if (_enabled && !_apply) {
@@ -53,6 +57,10 @@ public:
 			}
 		}
 	}
+
+	// Called immediately after update(). Keep standby pitch PID from
+	// accumulating an integral it cannot apply. Shadow must never do this.
+	bool reset_pitch_integral() const { return _enabled && _apply && _reset_i && _core.running(); }
 
 	float update(float pid, const matrix::Vector3f &rates, float accel, uint64_t sample, bool flying)
 	{
@@ -120,7 +128,8 @@ private:
 	// 0 pid, 1 candidate, 2 sent, 3 unallocated pitch torque, 4 running, 5 flying gate, 6 valid,
 	// 7 pitch error rad, 8 pitch angular accel, 9 dt s, 10 limited candidate (what pitch mode sends).
 	// 11 gamma, 12 xi (both before reset), 13 Reason, 14 observer command, 15 command age s,
-	// 16 observer scale, 17 delay setting, 18 conversion, 19 height gate setting.
+	// 16 observer scale, 17 delay setting, 18 conversion, 19 height gate setting, 20 tuned,
+	// 21 reset_i setting, 22 actual pitch integral reset request.
 	void record(float pid, const ApePitch::Result &r, float residual, bool flying, bool valid,
 		    float error, float accel, float dt)
 	{
@@ -132,7 +141,9 @@ private:
 				      ? fmaxf(-1.f, fminf(1.f, pid + fmaxf(-.08f, fminf(.08f, candidate - pid)))) : NAN;
 		const float v[] {pid, candidate, r.output, residual, r.running ? 1.f : 0.f, flying ? 1.f : 0.f, valid ? 1.f : 0.f,
 				 error, accel, dt, limited, r.gamma, r.xi, static_cast<float>(r.reason), r.allocated, r.age,
-				 static_cast<float>(_scale), static_cast<float>(_delay), static_cast<float>(_conversion), static_cast<float>(_gate)};
+				 static_cast<float>(_scale), static_cast<float>(_delay), static_cast<float>(_conversion),
+				 static_cast<float>(_gate), static_cast<float>(_tuned), static_cast<float>(_reset_i),
+				 reset_pitch_integral() ? 1.f : 0.f};
 		std::memcpy(d.data, v, sizeof(v));
 		d.timestamp = hrt_absolute_time();
 		_debug.publish(d);
@@ -143,7 +154,7 @@ private:
 	uORB::Subscription _target{ORB_ID(vehicle_attitude_setpoint)};
 	uORB::Subscription _allocation{ORB_ID(control_allocator_status)};
 	uORB::Subscription _position{ORB_ID(vehicle_local_position)};
-	int _scale{}, _delay{}, _conversion{}, _gate{};
+	int _scale{}, _delay{}, _conversion{}, _gate{}, _tuned{}, _reset_i{};
 	ApePitch _core{};
 	uint64_t _sample{}, _log_time{};
 	bool _enabled{false}, _apply{false};

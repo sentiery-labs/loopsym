@@ -20,6 +20,37 @@ def insert(text, anchor, code):
     return text.replace(anchor, anchor + "\n#ifdef LOOPSYM_APE_SITL\n" + code + "\n#endif")
 
 
+def rate_overlay(text, *, legacy=False):
+    """Only pitch control in the SITL overlay may discard the unused PID integral."""
+    guard = "" if legacy else """
+\t\t\tif (_loopsym.reset_pitch_integral()) {
+\t\t\t\t_rate_control.resetIntegral(1);
+\t\t\t}"""
+    s = insert(text, "\t_controller_status_pub.advertise();", "\t_loopsym.init(vtol);")
+    s = insert(s, "\t\t\t\t_rate_control.update(rates, _rates_setpoint, angular_accel, dt, _maybe_landed || _landed);",
+               """\t\t\ttorque_setpoint(1) = _loopsym.update(torque_setpoint(1), rates, angular_accel(1), now,
+\t\t\t\t_vehicle_control_mode.flag_armed && _vehicle_control_mode.flag_control_attitude_enabled
+\t\t\t\t&& !_landed && !_maybe_landed && !_param_mc_bat_scale_en.get()
+\t\t\t\t&& _vehicle_status.vehicle_type == vehicle_status_s::VEHICLE_TYPE_ROTARY_WING);""" + guard)
+    return s
+
+
+def upgrade_overlay(tree):
+    """Upgrade the known previous insertion only. Preserve unrelated user edits by refusing a mismatch."""
+    if git(tree, "rev-parse", "HEAD") != REV:
+        raise ValueError("Expected the pinned PX4 v1.16.0 revision")
+    rel = MODULE / "MulticopterRateControl.cpp"
+    original = subprocess.check_output(["git", "-C", str(tree), "show", f"HEAD:{rel}"], text=True)
+    source = tree / rel
+    current = source.read_text()
+    updated = rate_overlay(original)
+    if current == updated:
+        return
+    if current != rate_overlay(original, legacy=True):
+        raise ValueError("Unrecognized rate controller edits. Choose a new integration directory.")
+    source.write_text(updated, encoding="utf-8", newline="\n")
+
+
 def overlay(tree):
     """Only applied to a new checkout. Validate anchors before writing."""
     folder = tree / MODULE
@@ -36,12 +67,7 @@ endif()
 """
     h = insert(header.read_text(), "#include <uORB/Subscription.hpp>", '#include "ApeAdapter.hpp"')
     h = insert(h, "private:", "\tloopsym::ApeAdapter _loopsym{};")
-    s = insert(source.read_text(), "\t_controller_status_pub.advertise();", "\t_loopsym.init(vtol);")
-    s = insert(s, "\t\t\t\t_rate_control.update(rates, _rates_setpoint, angular_accel, dt, _maybe_landed || _landed);",
-               """\t\t\ttorque_setpoint(1) = _loopsym.update(torque_setpoint(1), rates, angular_accel(1), now,
-\t\t\t\t_vehicle_control_mode.flag_armed && _vehicle_control_mode.flag_control_attitude_enabled
-\t\t\t\t&& !_landed && !_maybe_landed && !_param_mc_bat_scale_en.get()
-\t\t\t\t&& _vehicle_status.vehicle_type == vehicle_status_s::VEHICLE_TYPE_ROTARY_WING);""")
+    s = rate_overlay(source.read_text())
     for name in HEADERS:
         with (folder / name).open("x", encoding="utf-8", newline="\n") as f:
             f.write((HERE / name).read_text(encoding="utf-8"))
@@ -73,8 +99,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path, help="Local PX4-Autopilot repository with the v1.16.0 commit")
     parser.add_argument("destination", type=Path, help="New directory on the Ubuntu filesystem")
+    parser.add_argument("--upgrade", action="store_true", help="Upgrade an existing v1.16 SITL rate hook only")
     args = parser.parse_args()
     src, dst = args.source.resolve(), args.destination.resolve()
+    if args.upgrade and dst != src and src not in dst.parents:
+        upgrade_overlay(dst)
+        print(f"Checked SITL hook at {dst}. Sync the three Loopsym headers before running.")
+        return
     if dst.exists() or src in dst.parents:
         parser.error("Choose a new directory outside the existing PX4 checkout.")
     if git(src, "cat-file", "-t", REV) != "commit":
