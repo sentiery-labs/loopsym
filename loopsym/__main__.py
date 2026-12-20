@@ -2,7 +2,8 @@
 
     loopsym                       # PI 데모 (연결 완료 — 실행만 누르면 Scope)
     loopsym --blank               # 빈 편집기
-    loopsym --example pendulum    # 번들 예제 (pi | pendulum | discrete_pi)
+    loopsym --example pitch       # 멀티콥터 피치 제어기
+    loopsym --example ape         # ICAECT 2021 APE-DSC 피치 제어기
     loopsym model.json            # 저장한 모델 열기
     python -m loopsym ...         # 동일
 (시뮬레이션 스트리밍/실시간/조이스틱은 로컬 서버와 함께: python -m loopsym.server)
@@ -13,13 +14,15 @@ import json
 import sys
 
 # 번들 예제: 이름 -> (t_end, dt) — 각 모델의 회귀 기준 조건
-EXAMPLES = {"pi": (10.0, 0.01), "pendulum": (8.0, 0.005), "discrete_pi": (10.0, 0.01)}
+EXAMPLES = {"pi": (10.0, 0.01), "pendulum": (8.0, 0.005), "discrete_pi": (10.0, 0.01),
+            "pitch": (8.0, 0.004), "ape": (12., .001), "ape3": (12., .001),
+            "sta": (12., .001)}
 
 EPILOG = """\
 실행 형태:
   loopsym                  PI 폐루프 데모가 로드된 뷰어 (첫 실행 권장)
   loopsym --blank          빈 캔버스 (팔레트에서 블록을 놓고 배선)
-  loopsym --example NAME   번들 예제: pi | pendulum | discrete_pi
+  loopsym --example NAME   pi | pendulum | discrete_pi | pitch | sta | ape | ape3
   loopsym MODEL.json       뷰어 '저장' 으로 만든 모델 열기 (저장 파일명 유지)
 
 실행 환경:
@@ -31,6 +34,16 @@ EPILOG = """\
 
 
 def _load_bundled(name):
+    if name in ("ape", "ape3", "sta"):
+        from .icaect import build, baseline
+        from .viz import export_json
+        if name == "sta":
+            return export_json(baseline("STSMC"))
+        return export_json(build("All" if name == "ape3" else "Pitch"))
+    if name == "pitch":
+        from .pitch import build
+        from .viz import export_json
+        return export_json(build())
     from importlib import resources
     p = resources.files("loopsym").joinpath(f"examples/{name}.json")
     return json.loads(p.read_text(encoding="utf-8"))
@@ -45,7 +58,7 @@ def main(argv=None):
                     help="모델 JSON 경로 (생략 = PI 데모)")
     ap.add_argument("--blank", action="store_true", help="빈 편집기로 시작")
     ap.add_argument("--example", choices=sorted(EXAMPLES),
-                    help="번들 예제 열기 (pi | pendulum | discrete_pi)")
+                    help="번들 예제 열기")
     ap.add_argument("--t-end", type=float, default=None, help="시뮬 종료 시각 기본값")
     ap.add_argument("--dt", type=float, default=None,
                     help="스텝 기본값 (드론 체인은 0.004)")

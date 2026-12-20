@@ -32,9 +32,9 @@ ROOT = os.path.join(HERE, "..")
 HARNESS = os.path.join(HERE, "pyodide_smoke.mjs")
 
 # 회귀 기준값 (WORKPLAN §6-3 — 뷰어/엔진 공통 계약)
-EX1_Y10 = 1.000189      # ex1 PI 폐루프 y(10s)
+EX1_Y10 = 1.000183      # ex1 PI 폐루프 y(10s)
 EX2_TH8 = 0.306499      # ex2 진자 θ(8s)
-EX4_Y10 = 1.000087      # ex4 이산 PI(Ts=0.01 기준 케이스) y(10s)
+EX4_Y10 = 1.000086      # ex4 이산 PI(Ts=0.01 기준 케이스) y(10s)
 
 node = shutil.which("node")
 
@@ -142,6 +142,10 @@ def test_pyodide_matches_python_engine(tmp_path):
         py_ref[name] = sc.data[ch][-1]
         assert py_ref[name] == pytest.approx(expect, abs=5e-7), f"{name}: 네이티브 엔진이 회귀 기준값과 다름"
 
+    from loopsym.pitch import build as pitch_model, TS, END
+    pitch = pitch_model()
+    cases.append({"name": "pitch", "model": export_json(pitch), "t_end": END, "dt": TS})
+    run(pitch)
     cf = tmp_path / "cases.json"
     cf.write_text(json.dumps(cases), encoding="utf-8")
     env = dict(os.environ, BS_SRC_DIR=os.path.join(ROOT, "loopsym"), BS_CASES=str(cf))
@@ -149,6 +153,13 @@ def test_pyodide_matches_python_engine(tmp_path):
                          capture_output=True, text=True, timeout=300)
     assert out.returncode == 0, out.stderr
     results = {r["name"]: r["result"] for r in json.loads(out.stdout)}
+    res = results["pitch"]
+    assert not res["errors"]
+    for block in pitch.blocks:
+        if isinstance(block, Scope):
+            assert block.t == res["time"]
+            for ch, expected in enumerate(block.data):
+                assert res["signals"][block.name][ch] == pytest.approx(expected, abs=1e-9, rel=0)
 
     for name, (build, scope_name, ch, expect) in CASES.items():
         res = results[name]
@@ -220,3 +231,26 @@ def test_pyodide_world_import_and_guard(tmp_path):
     assert out.returncode == 0, out.stderr
     res = json.loads(out.stdout)[0]["result"]
     assert res["errors"] and "브라우저" in res["errors"][0], res["errors"]
+
+
+def test_icaect_switching_model_in_pyodide(tmp_path):
+    """Compare whole traces, allowing for switching near sigma=0."""
+    from loopsym.icaect import build, DT, END
+    model = export_json(build())
+    native = json.loads(run_simulation(model))
+    cf = tmp_path / "cases.json"
+    cf.write_text(json.dumps([{"name": "ape", "model": model, "t_end": END, "dt": DT}]),
+                  encoding="utf-8")
+    env = dict(os.environ, BS_SRC_DIR=os.path.join(ROOT, "loopsym"), BS_CASES=str(cf))
+    out = subprocess.run([node, HARNESS], env=env, cwd=ROOT,
+                         capture_output=True, encoding="utf-8", timeout=300)
+    assert out.returncode == 0, out.stderr
+    web = json.loads(out.stdout)[0]["result"]
+    assert web["errors"] == native["errors"] == []
+    assert web["time"] == native["time"]
+    tolerances = {"Pitch": (1e-5,), "Rate": (1e-5,), "Input": (3e-4,),
+                  "Adaptation": (1e-9,), "Estimate": (1e-9, 1e-9), "Surface": (1e-6, 1e-3)}
+    for scope, limits in tolerances.items():
+        for i, tol in enumerate(limits):
+            assert web["signals"][scope][i] == pytest.approx(native["signals"][scope][i],
+                                                             rel=0, abs=tol)

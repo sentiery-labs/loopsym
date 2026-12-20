@@ -12,6 +12,16 @@ License: Apache-2.0 · Copyright 2026 Sentiery ·
 > 뷰어는 **데스크톱 전용**입니다 (최소 폭 1024px 권장). 모바일/태블릿
 > 레이아웃은 아직 지원하지 않습니다.
 
+## 멀티콥터 제어기 연구 예제
+
+현재 소스 트리에서 `python -m loopsym --example pitch`로 블록 편집기를 연다.
+`python -m loopsym.pitch`는 PD와 PID를 세 조건에서 비교해 모델, CSV, PNG 및 SVG를 저장한다.
+그래프 생성에는 Matplotlib이 필요하다. [게인 변경과 실험 재현 방법](docs/pitch_study.md)을 참고한다.
+
+Super-Twisting 기반 APE-DSC는 `python -m loopsym --example ape`로 연다.
+3축 모델은 `--example ape3`, 일반 Super-Twisting 비교군은 `--example sta`를 쓴다.
+[ICAECT 2021 실험 재구현과 추력 제약 분석](docs/icaect_2021.md)에 원문 조건과 추가 가정을 구분해 두었다.
+
 ## 빠른 시작 (PyPI — 3단계)
 
 ```bash

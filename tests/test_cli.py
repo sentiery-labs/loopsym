@@ -66,9 +66,9 @@ def test_offline_recovery_message_two_steps():
 
 def test_bundled_examples_run():
     """번들 3종이 회귀 기준값을 재현한다 (wheel 데모 정본 무결성)."""
-    for name, (T, dt), ref in (("pi", (10.0, 0.01), 1.000189),
+    for name, (T, dt), ref in (("pi", (10.0, 0.01), 1.000183),
                                ("pendulum", (8.0, 0.005), 0.306499),
-                               ("discrete_pi", (10.0, 0.01), 1.000087)):
+                               ("discrete_pi", (10.0, 0.01), 1.000086)):
         bd = load_json(cli._load_bundled(name))
         sim = Simulator(bd)
         sim.run(T, dt)

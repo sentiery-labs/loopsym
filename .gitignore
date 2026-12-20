@@ -10,6 +10,12 @@ venv/
 # 예제 실행 산출물 (재생성 가능)
 examples/*_result.png
 examples/*_diagram.html
+/results/pitch*/
+/results/pitch-study.zip
+/results/icaect*/
+/results/icaect-study.zip
+/results/motors*/
+/results/ape-cpp*/
 
 # Pyodide (tools/vendor_pyodide.py 로 설치 — 커밋 금지)
 loopsym/pyodide/
