@@ -14,6 +14,8 @@ License: Apache-2.0 · Copyright 2026 Sentiery ·
 
 ## 멀티콥터 제어기 연구 예제
 
+Ubuntu에서 Codex로 PX4 빌드와 Gazebo X500 검증을 이어가려면 [작업 인계서](CODEX_UBUNTU.md)를 먼저 읽는다.
+
 [Ubuntu에서 APE-DSC 연구 이어가기](research/ape/README.md)에서 기준 모델 4개, C++ 재생성, PX4 라이브러리 비교 및 Gazebo SITL 실행 절차를 확인할 수 있다.
 
 현재 소스 트리에서 `python -m loopsym --example pitch`로 블록 편집기를 연다.
