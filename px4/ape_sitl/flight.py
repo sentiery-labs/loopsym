@@ -34,12 +34,21 @@ def main():
 
     out = ""
     events = []
+    mav = None
 
     def pump(seconds):
         nonlocal out
         end = time.monotonic() + seconds
         while time.monotonic() < end:
-            if select.select([master], [], [], .2)[0]:
+            if mav is not None:
+                # Fail the run and enter the shutdown handler on loss of attitude control.
+                while True:
+                    att = mav.recv_match(type="ATTITUDE", blocking=False)
+                    if att is None:
+                        break
+                    if not all(math.isfinite(x) and abs(x) < math.radians(35) for x in (att.pitch, att.roll)):
+                        raise SystemExit("Aborted SITL flight: excessive tilt or nonfinite attitude")
+            if select.select([master], [], [], .1)[0]:
                 block = os.read(master, 8192)
                 if not block:
                     raise SystemExit("PX4 exited")
@@ -68,11 +77,13 @@ def main():
     try:
         with log.open("wb") as f:
             wait(r"model: x500_", 180)
+            wait(rf"LOOPSYM_APE mode={mode}\b", 60)
             ulog = wait(r"Opened full log file: \./(log/\S+\.ulg)", 60).group(1)
             wait(r"home set", 60)
             pump(5)
             mav = mavutil.mavlink_connection("udpin:127.0.0.1:14540")
-            mav.wait_heartbeat(timeout=30)
+            if mav.wait_heartbeat(timeout=30) is None:
+                raise SystemExit("Missing local SITL heartbeat")
             for _ in range(20):
                 start = len(out)
                 send("commander takeoff")
@@ -85,6 +96,8 @@ def main():
             mark("hover")
             pump(HOVER_S)
             pos = mav.recv_match(type="GLOBAL_POSITION_INT", blocking=True, timeout=5)
+            if pos is None:
+                raise SystemExit("Missing SITL position")
             lat, lon = pos.lat * 1e-7, pos.lon * 1e-7
             for name, dlat in (("north", STEP_M), ("back", 0.0)):
                 mav.mav.command_int_send(mav.target_system, mav.target_component, mavutil.mavlink.MAV_FRAME_GLOBAL,

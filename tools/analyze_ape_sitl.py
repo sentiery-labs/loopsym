@@ -2,6 +2,7 @@
 
 Windows come from each log's own commands: hover = 10 s before the first DO_REPOSITION,
 north = first to second reposition, back = second reposition to NAV_LAND.
+Also report takeoff, landing through log end, and whole-log saturation.
 Usage: python -m tools.analyze_ape_sitl --out DIR off=a.ulg shadow=b.ulg pitch=c.ulg
 """
 
@@ -19,7 +20,7 @@ BAND_M = 0.10       # north-step settling band, metres around the 3 m target
 
 
 def topic(u, name):
-    return next(x.data for x in u.data_list if x.name == name)
+    return next(x.data for x in u.data_list if x.name == name and x.multi_id == 0)
 
 
 def pitch_deg(q0, q1, q2, q3):
@@ -37,23 +38,54 @@ def load(path):
     cmd = topic(u, "vehicle_command")
     rep = cmd["timestamp"][cmd["command"] == REPOSITION]
     land = cmd["timestamp"][cmd["command"] == LAND]
-    if len(rep) < 2 or not len(land):
+    if len(rep) != 2 or len(land) != 1 or not rep[0] < rep[1] < land[0]:
         raise SystemExit(f"{path}: expected two repositions and a land command")
+    state = topic(u, "vehicle_status")
+    armed = state["timestamp"][state["arming_state"] == 2]
+    if (not len(armed) or armed[-1] < land[0] or state["arming_state"][-1] == 2
+            or state["failsafe"].any()):
+        raise SystemExit(f"{path}: invalid arming, disarm or failsafe state")
+    ack = topic(u, "vehicle_command_ack")
+    if np.sum((ack["command"] == REPOSITION) & (ack["result"] == 0)) != 2:
+        raise SystemExit(f"{path}: both repositions must be accepted")
+    integ = topic(u, "rate_ctrl_status")
     motors = np.array([mot[f"control[{i}]"] for i in range(4)])
+    start = min(t[0], mot["timestamp"][0], tq["timestamp"][0], u.start_timestamp)
+    end = u.last_timestamp + 1
     out = dict(t=t, theta=theta, err=goal - theta, goal=goal,
                rt=av["timestamp"], rate=np.degrees(av["xyz[1]"]), acc=av["xyz_derivative[1]"],
                tt=tq["timestamp"], torque=tq["xyz[1]"], mt=mot["timestamp"], motors=motors,
                pt=lp["timestamp"], x=lp["x"],
-               windows=dict(hover=(rep[0] - 10e6, rep[0]), north=(rep[0], rep[1]), back=(rep[1], land[0])))
+               it=integ["timestamp"], integral=integ["pitchspeed_integ"],
+               windows=dict(hover=(rep[0] - 10e6, rep[0]), north=(rep[0], rep[1]), back=(rep[1], land[0]),
+                            takeoff=(armed[0], rep[0] - 10e6), landing=(land[0], end), full=(start, end)))
     dbg = [x.data for x in u.data_list if x.name == "debug_array"]
     if dbg:
         d = dbg[0]
-        out.update(dt_=d["timestamp"], running=d["data[4]"], pid=d["data[0]"], sent=d["data[2]"])
+        select = d["id"] == 1
+        if "name[0]" in d:
+            for i, code in enumerate(b"LOOPSYM"):
+                select &= d[f"name[{i}]"] == code
+        if select.any():
+            out["dt_"] = d["timestamp"][select]
+            for i, key in enumerate(("pid", "candidate", "sent", "residual", "running", "flying", "valid",
+                                     "error", "accel", "dt", "limited", "gamma", "xi", "reason", "allocated",
+                                     "age", "scale", "delay", "conversion", "gate", "tuned")):
+                out[key] = d[f"data[{i}]"][select]
     return out
 
 
 def within(t, w):
     return (t >= w[0]) & (t < w[1])
+
+
+def spectrum(t, u, w):
+    """Hann-windowed, single-sided peak amplitudes on the 4 ms simulation grid."""
+    grid = np.arange(*w, 4000)
+    x = np.interp(grid, t, u)
+    win = np.hanning(len(grid))
+    amp = 2 * np.abs(np.fft.rfft((x - x.mean()) * win)) / win.sum()
+    return np.fft.rfftfreq(len(x), .004), amp
 
 
 def metrics(f, name, w):
@@ -65,7 +97,15 @@ def metrics(f, name, w):
                pitch_rate_rms_dps=np.sqrt(np.mean(f["rate"][within(f["rt"], w)] ** 2)))
     tq = f["torque"][within(f["tt"], w)]
     row.update(torque_rms=np.sqrt(np.mean(tq ** 2)), torque_max=np.abs(tq).max())
+    row["pid_integral_mean"] = f["integral"][within(f["it"], w)].mean()
+    if name == "hover":
+        hz, amp = spectrum(f["tt"], f["torque"], w)
+        peak = 1 + amp[1:].argmax()
+        row.update(peak_hz=hz[peak], peak_amplitude=amp[peak],
+                   peak_5_20=amp[(hz >= 5) & (hz <= 20)].max())
     mo = f["motors"][:, within(f["mt"], w)]
+    if not np.isfinite(mo).all():
+        raise ValueError("Nonfinite motor command")
     row["motor_sat_pct"] = 100 * np.mean((mo >= SAT).any(axis=0))
     row["motor_max"] = mo.max()
     if "running" in f:
@@ -73,6 +113,18 @@ def metrics(f, name, w):
         row["ape_running_pct"] = 100 * np.mean(f["running"][dm] > 0)
         row["ape_minus_pid_max"] = np.nanmax(np.abs(f["sent"][dm] - f["pid"][dm]))
         row["ape_at_limit_pct"] = 100 * np.mean(np.abs(f["sent"][dm] - f["pid"][dm]) > .0799)
+        row.update(sent_mean=f["sent"][dm].mean(), pid_mean=f["pid"][dm].mean(),
+                   sent_minus_pid_mean=(f["sent"][dm] - f["pid"][dm]).mean())
+        if f["scale"][0] > 0:  # earlier logs have zero-filled diagnostic slots
+            for key in ("scale", "delay", "conversion", "gate", "tuned"):
+                row[key] = f[key][0]
+            reason = f["reason"][dm]
+            active = (f["running"][dm] > 0)
+            age = f["age"][dm][active]
+            row.update(gamma_max=f["gamma"][dm].max(), xi_abs_max=np.abs(f["xi"][dm]).max(),
+                       gamma_resets=int((reason == 5).sum()), state_resets=int(np.isin(reason, [4, 5, 6]).sum()),
+                       invalid_samples=int(np.isin(reason, [2, 3]).sum()),
+                       command_age_ms=1000 * np.nanmedian(age) if np.isfinite(age).any() else np.nan)
     if name in ("north", "back"):
         pm = within(f["pt"], w)
         x, t = f["x"][pm], (f["pt"][pm] - w[0]) * 1e-6
@@ -110,6 +162,26 @@ def plot(flights, out):
     fig.tight_layout()
     for ext in ("png", "svg"):
         fig.savefig(out / f"pitch_sitl.{ext}", dpi=120)
+    plt.close(fig)
+    fig, axes = plt.subplots(3, 1, figsize=(10, 9), constrained_layout=True)
+    for mode, f in flights.items():
+        w = f["windows"]["hover"]
+        m = within(f["tt"], w)
+        axes[0].plot((f["tt"][m]-w[0])*1e-6, f["torque"][m], label=mode, lw=.7)
+        hz, amp = spectrum(f["tt"], f["torque"], w)
+        axes[1].semilogy(hz[1:], amp[1:], lw=.9)
+        if "gamma" in f and f["scale"][0] > 0:
+            axes[2].plot((f["dt_"].astype(float)-w[0])*1e-6, f["gamma"], lw=.9,
+                         color=axes[0].lines[-1].get_color())
+    axes[0].legend(ncol=3, loc="lower center", bbox_to_anchor=(.5, 1))
+    axes[0].set(xlabel="Hover time (s)", ylabel="Pitch torque")
+    axes[1].set(xlim=(0, 25), xlabel="Frequency (Hz)", ylabel="Peak amplitude")
+    axes[2].set(xlabel="Time from hover start (s)", ylabel="Observer gamma")
+    for axis in axes:
+        axis.grid(alpha=.3)
+    for ext in ("png", "svg"):
+        fig.savefig(out / f"hover.{ext}", dpi=140)
+    plt.close(fig)
 
 
 def main():

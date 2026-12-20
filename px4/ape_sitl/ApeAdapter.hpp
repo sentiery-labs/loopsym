@@ -14,6 +14,7 @@
 #include <uORB/Subscription.hpp>
 #include <uORB/topics/debug_array.h>
 #include <uORB/topics/control_allocator_status.h>
+#include <uORB/topics/vehicle_local_position.h>
 #include <uORB/topics/vehicle_attitude.h>
 #include <uORB/topics/vehicle_attitude_setpoint.h>
 
@@ -29,6 +30,18 @@ public:
 		const bool x500 = model && (!std::strcmp(model, "gz_x500") || !std::strcmp(model, "x500"));
 		_apply = mode && !std::strcmp(mode, "pitch");
 		_enabled = !vtol && x500 && mode && (_apply || !std::strcmp(mode, "shadow"));
+		_scale = setting("LOOPSYM_APE_SCALE", 200);
+		_delay = setting("LOOPSYM_APE_DELAY", 0);
+		_conversion = setting("LOOPSYM_APE_CONVERSION", 200);
+		_gate = setting("LOOPSYM_APE_GATE", 0);
+
+		if (_enabled && (!_core.configure(static_cast<float>(_scale), _delay, static_cast<float>(_conversion))
+				 || (_gate != 0 && _gate != 1))) {
+			PX4_ERR("Invalid LOOPSYM_APE settings, using PID");
+			_enabled = false;
+		}
+
+		PX4_INFO("LOOPSYM_APE scale=%d delay=%d conversion=%d gate=%d", _scale, _delay, _conversion, _gate);
 		PX4_INFO("LOOPSYM_APE mode=%s", _enabled ? (_apply ? "pitch" : "shadow") : "off");
 
 		if (_enabled && !_apply) {
@@ -51,11 +64,19 @@ public:
 		const float dt = sample > _sample ? static_cast<float>(sample - _sample) * 1.e-6f : 0.f;
 		_sample = sample;
 
-		if (!flying || !_att.copy(&a) || !_target.copy(&sp) || !_allocation.copy(&ca)
+		// In the flat gz_x500 test world the local origin is at the pad.
+		// Keep the original flying flag separate from this optional gate.
+		vehicle_local_position_s pos{};
+		const bool height_ok = !_gate || (_position.copy(&pos) && pos.z_valid
+						&& hrt_elapsed_time(&pos.timestamp) <= 100000 && pos.z < -.5f);
+
+		if (!flying || !height_ok || !_att.copy(&a) || !_target.copy(&sp) || !_allocation.copy(&ca)
 		    || hrt_elapsed_time(&a.timestamp) > 50000 || hrt_elapsed_time(&sp.timestamp) > 150000
 		    || hrt_elapsed_time(&ca.timestamp) > 50000 || sp.reset_integral) {
-			_core.reset();
-			record(pid, NAN, pid, NAN, false, flying, false, NAN, accel, dt);
+			const auto reason = !flying ? ApePitch::GATE : (!height_ok ? ApePitch::HEIGHT : ApePitch::STALE);
+			auto result = _core.stop(pid, reason);
+			result.candidate = NAN;
+			record(pid, result, NAN, flying, false, NAN, accel, dt);
 			return pid;
 		}
 
@@ -78,25 +99,40 @@ public:
 				 static_cast<double>(result.output), static_cast<double>(ca.unallocated_torque[1]));
 		}
 
-		record(pid, result.candidate, result.output, ca.unallocated_torque[1], result.running, true, valid,
+		record(pid, result, ca.unallocated_torque[1], true, valid,
 		       reference.theta() - actual.theta(), accel, dt);
 		return result.output;
 	}
 
 private:
+	static int setting(const char *key, int fallback)
+	{
+		const char *value = std::getenv(key);
+
+		if (!value) { return fallback; }
+
+		char *end = nullptr;
+		const long parsed = std::strtol(value, &end, 10);
+		return (end != value && *end == 0 && parsed >= 0 && parsed <= 10000) ? static_cast<int>(parsed) : -1;
+	}
+
 	// SITL record at the rate-loop rate, logged with SDLOG_PROFILE debug bit (5). Slots:
 	// 0 pid, 1 candidate, 2 sent, 3 unallocated pitch torque, 4 running, 5 flying gate, 6 valid,
 	// 7 pitch error rad, 8 pitch angular accel, 9 dt s, 10 limited candidate (what pitch mode sends).
-	void record(float pid, float candidate, float sent, float residual, bool running, bool flying, bool valid,
+	// 11 gamma, 12 xi (both before reset), 13 Reason, 14 observer command, 15 command age s,
+	// 16 observer scale, 17 delay setting, 18 conversion, 19 height gate setting.
+	void record(float pid, const ApePitch::Result &r, float residual, bool flying, bool valid,
 		    float error, float accel, float dt)
 	{
 		debug_array_s d{};
 		d.id = 1;
 		std::strncpy(d.name, "LOOPSYM", sizeof(d.name));
+		const float candidate = r.candidate;
 		const float limited = std::isfinite(candidate)
 				      ? fmaxf(-1.f, fminf(1.f, pid + fmaxf(-.08f, fminf(.08f, candidate - pid)))) : NAN;
-		const float v[] {pid, candidate, sent, residual, running ? 1.f : 0.f, flying ? 1.f : 0.f, valid ? 1.f : 0.f,
-				 error, accel, dt, limited};
+		const float v[] {pid, candidate, r.output, residual, r.running ? 1.f : 0.f, flying ? 1.f : 0.f, valid ? 1.f : 0.f,
+				 error, accel, dt, limited, r.gamma, r.xi, static_cast<float>(r.reason), r.allocated, r.age,
+				 static_cast<float>(_scale), static_cast<float>(_delay), static_cast<float>(_conversion), static_cast<float>(_gate)};
 		std::memcpy(d.data, v, sizeof(v));
 		d.timestamp = hrt_absolute_time();
 		_debug.publish(d);
@@ -106,6 +142,8 @@ private:
 	uORB::Subscription _att{ORB_ID(vehicle_attitude)};
 	uORB::Subscription _target{ORB_ID(vehicle_attitude_setpoint)};
 	uORB::Subscription _allocation{ORB_ID(control_allocator_status)};
+	uORB::Subscription _position{ORB_ID(vehicle_local_position)};
+	int _scale{}, _delay{}, _conversion{}, _gate{};
 	ApePitch _core{};
 	uint64_t _sample{}, _log_time{};
 	bool _enabled{false}, _apply{false};
