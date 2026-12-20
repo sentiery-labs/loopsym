@@ -49,6 +49,26 @@ endif()
         path.write_text(value, encoding="utf-8", newline="\n")
 
 
+def share_submodules(src, dst):
+    """Use cached modules, nested ones included (mavlink/pymavlink), if the pinned revision is available."""
+    if not (dst / ".gitmodules").exists():
+        return
+    # Exit status 1 means no submodule paths.
+    entries = subprocess.run(["git", "-C", str(dst), "config", "-f", ".gitmodules", "--get-regexp",
+                              r"^submodule\..*\.path$"], capture_output=True, text=True).stdout
+    for entry in entries.splitlines():
+        _, rel = entry.split(None, 1)
+        local = src / rel
+        if (local / ".git").exists():
+            commit = git(dst, "rev-parse", f"HEAD:{rel}")
+            if subprocess.run(["git", "-C", str(local), "cat-file", "-e", commit],
+                              stderr=subprocess.DEVNULL).returncode == 0:
+                git(dst, "submodule", "init", "--", rel)
+                git(dst, "clone", "--shared", "--no-checkout", str(local), str(dst / rel))
+                git(dst / rel, "checkout", "--detach", commit)
+                share_submodules(local, dst / rel)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path, help="Local PX4-Autopilot repository with the v1.16.0 commit")
@@ -62,17 +82,7 @@ def main():
     # Borrow local objects, leaving the source tree, its index and remotes intact.
     subprocess.run(["git", "clone", "--shared", "--no-checkout", str(src), str(dst)], check=True)
     git(dst, "checkout", "--detach", REV)
-    # Use cached modules for an offline lab if the pinned revision is available.
-    for entry in git(dst, "config", "-f", ".gitmodules", "--get-regexp", r"^submodule\..*\.path$").splitlines():
-        _, rel = entry.split(None, 1)
-        local = src / rel
-        if (local / ".git").exists():
-            commit = git(dst, "rev-parse", f"HEAD:{rel}")
-            if subprocess.run(["git", "-C", str(local), "cat-file", "-e", commit],
-                              stderr=subprocess.DEVNULL).returncode == 0:
-                git(dst, "submodule", "init", "--", rel)
-                git(dst, "clone", "--shared", "--no-checkout", str(local), str(dst / rel))
-                git(dst / rel, "checkout", "--detach", commit)
+    share_submodules(src, dst)
     overlay(dst)
     print(f"Prepared {dst} at {REV}. Keep the source checkout available.")
 

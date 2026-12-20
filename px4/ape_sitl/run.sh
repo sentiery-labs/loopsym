@@ -35,6 +35,8 @@ export HEADLESS=1
 export GZ_PARTITION="loopsym-ape-$$"
 export PX4_SIM_MODEL=gz_x500
 export CMAKE_BUILD_PARALLEL_LEVEL=2
+# Ubuntu 22.04 jsoncpp config fails under CMake 4 (e.g. pip cmake) without this; ignored by CMake 3.
+export CMAKE_POLICY_VERSION_MINIMUM=3.5
 make -j2 px4_sitl_default
 if [[ "$mode" == smoke ]]; then
     export LOOPSYM_APE_MODE=shadow
