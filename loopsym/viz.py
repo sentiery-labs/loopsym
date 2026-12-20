@@ -8,8 +8,10 @@ render_html(bd, path)  : viewer.html 템플릿에 모델을 심어 단독 HTML �
 
 import json
 import os
+from html import escape
 
 from .core import Port
+from .sim import simulation_settings
 
 # 뷰어/직렬화에 내보낼 파라미터 이름 (블록 타입별)
 _PARAMS = {
@@ -37,7 +39,7 @@ _PARAMS = {
     "Ros2Publish": ["topic", "msg_type", "fields"],
     # 드론 팔레트 (drone.py, CLD-P65)
     "QuadPlant": ["frame", "m", "g", "ixx", "iyy", "izz", "arm", "c_m",
-                  "roll0", "pitch0", "yaw0", "z0", "ground"],
+                  "roll0", "pitch0", "yaw0", "z0", "ground", "max_thrust"],
     "PID": ["kp", "ki", "kd", "st", "lim"],
     "AttitudeController": ["roll_p", "pitch_p", "yaw_p", "yaw_w"],
     "RateController": ["st"],
@@ -125,7 +127,13 @@ def _auto_layout(bd):
     return pos
 
 
-def export_json(bd):
+def export_json(bd, *, t_end=None, dt=None):
+    """최상위 모델에서만 실행 조건을 관리한다."""
+    return {"schema_version": 1, "simulation": simulation_settings(bd, t_end, dt),
+            **_export_graph(bd)}
+
+
+def _export_graph(bd):
     pos = _auto_layout(bd)
     idx = {b: i for i, b in enumerate(bd.blocks)}
     blocks = []
@@ -149,7 +157,7 @@ def export_json(bd):
             "x": pos[b][0], "y": pos[b][1],
         }
         if cls == "Subsystem":
-            entry["inner"] = export_json(b.inner)   # 재귀 — 내부 다이어그램
+            entry["inner"] = _export_graph(b.inner)
         blocks.append(entry)
     meta = getattr(bd, "_wire_meta", {})     # 뷰어의 수동 배선 꼭짓점 (load_json 이 채움)
     wires = []
@@ -161,11 +169,13 @@ def export_json(bd):
     return {"blocks": blocks, "wires": wires}
 
 
-def save_json(bd, path):
+def save_json(bd, path, *, t_end=None, dt=None):
     """모델을 JSON 파일로 저장 (뷰어의 '열기'와 호환)."""
     path = os.path.abspath(path)
+    content = json.dumps(export_json(bd, t_end=t_end, dt=dt), ensure_ascii=False,
+                         indent=1, allow_nan=False)
     with open(path, "w", encoding="utf-8") as f:
-        json.dump(export_json(bd), f, ensure_ascii=False, indent=1)
+        f.write(content)
     return path
 
 
@@ -178,15 +188,22 @@ def load_json(src):
     from . import blocks as _blocks
     from .core import Diagram
 
-    if isinstance(src, str):
+    if isinstance(src, (str, os.PathLike)):
         with open(src, encoding="utf-8") as f:
             src = json.load(f)
+    if src.get("schema_version", 1) != 1:
+        raise ValueError("지원하지 않는 모델 schema_version")
 
     def build(j):
         d = Diagram()
         byid = {}
         for bj in j["blocks"]:
+            if bj["id"] in byid:
+                raise ValueError(f"중복 블록 id {bj['id']}")
             cls_name, params = bj["type"], dict(bj.get("params") or {})
+            if cls_name == "QuadPlant" and "max_thrust" not in params:
+                # 구형 JSON 의 추력 보정값을 한번만 복원하고 이후에는 고정.
+                params["max_thrust"] = 2 * params.get("m", 1.) * params.get("g", 9.81)
             if cls_name == "Subsystem":
                 inner = build(bj["inner"])
                 b = _blocks.Subsystem(inner, params=params or None, name=bj["name"])
@@ -233,7 +250,11 @@ def load_json(src):
                 d._wire_meta[Port(byid[ds[0]], ds[1])] = [list(p) for p in w["pts"]]
         return d
 
-    return build(src)
+    model = build(src)
+    if "simulation" in src:
+        model.simulation = dict(src["simulation"])
+        model.simulation = simulation_settings(model)
+    return model
 
 
 # 뷰어에 심는 엔진 소스 — 뷰어의 Pyodide 가 이 파일들을 그대로 임포트해서 돌린다.
@@ -277,31 +298,32 @@ def _collect_scopes(bd, prefix=""):
 
 
 def render_html(bd, path, title="loopsym viewer", t_end=None, dt=None,
-                save_name=None, embed_scopes=False):
+                save_name=None, embed_scopes=False, local_server=True):
     """모델을 심은 단독 HTML 파일을 만든다. 반환: 절대 경로.
 
     t_end/dt 를 주면 뷰어 툴바 기본값으로 심는다 — dt 는 모델의 이산
     샘플타임의 약수여야 실행이 된다 (예: 드론 체인은 dt=0.004).
     save_name 을 주면 뷰어 '저장' 이 그 파일명으로 내려받는다 (과제 제출용).
     embed_scopes 면 이미 실행된 bd 의 Scope 표본을 심어, HTML 을 열면 바로
-    파형이 보인다 (브라우저 재실행 불가한 MavlinkHil 모델용)."""
+    파형이 보인다 (브라우저 재실행 불가한 MavlinkHil 모델용).
+    공유용 HTML 은 local_server=False 로 만들어 로컬 서버 키를 제외한다."""
     template = os.path.join(os.path.dirname(__file__), "viewer.html")
     with open(template, encoding="utf-8") as f:
         html = f.read()
-    model = json.dumps(export_json(bd), ensure_ascii=False)
+    payload = export_json(bd, t_end=t_end, dt=dt)
+    title = escape(title)
+    model = json.dumps(payload, ensure_ascii=False, allow_nan=False).replace("</", "<\\/")
     html = html.replace("/*__MODEL_JSON__*/null", model)
     if embed_scopes:
-        scopes = json.dumps(_collect_scopes(bd), ensure_ascii=False)
+        scopes = json.dumps(_collect_scopes(bd), ensure_ascii=False, allow_nan=False).replace("</", "<\\/")
         html = html.replace("/*__SCOPES_JSON__*/null", scopes)
-    if t_end is not None or dt is not None:
-        defaults = {"t_end": t_end if t_end is not None else 10.0,
-                    "dt": dt if dt is not None else 0.01}
-        html = html.replace("/*__SIM_DEFAULTS__*/null", json.dumps(defaults))
+    html = html.replace("/*__SIM_DEFAULTS__*/null", json.dumps(payload["simulation"]))
     if save_name:
-        html = html.replace("/*__SAVE_NAME__*/null", json.dumps(save_name))
+        html = html.replace("/*__SAVE_NAME__*/null", json.dumps(save_name).replace("</", "<\\/"))
     # 로컬 서버 접속 키 (auth.py) — 이 HTML 은 남에게 공개하지 말 것.
-    from .auth import server_key
-    html = html.replace("/*__SERVER_KEY__*/null", json.dumps(server_key()))
+    if local_server:
+        from .auth import server_key
+        html = html.replace("/*__SERVER_KEY__*/null", json.dumps(server_key()))
     html = html.replace("__TITLE__", title)
     # 엔진 소스 주입은 반드시 마지막 — 심은 viz.py 안에도 위 표식 문자열들이 있어서
     # 뒤에 치환하면 심은 소스(=JS 문자열)가 깨진다.

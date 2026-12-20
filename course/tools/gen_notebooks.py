@@ -216,7 +216,7 @@ NB[7] = [
          "bd, sc = mymodel.build_pi_loop()\n"
          "mybs.simulate(bd, 10.0, 0.01)\n"
          "plt.plot(sc.t, sc.data[0]); plt.grid(True)\n"
-         "print('내 엔진  y(10s) =', f'{sc.data[0][-1]:.6f}',  ' (기준값 1.000189)')"),
+         "print('내 엔진  y(10s) =', f'{sc.data[0][-1]:.6f}',  ' (기준값 1.000183)')"),
     code("# ★브리지: 같은 문제를 정식 loopsym(전달함수 플랜트)으로\n"
          "import sys; sys.path.insert(0, '../..')\n"
          "import loopsym as bs\n"

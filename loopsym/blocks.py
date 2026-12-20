@@ -80,7 +80,9 @@ class Step(Block):
         self.height = height
 
     def output(self, t, u, x):
-        return (self.height if t >= self.t_on else 0.0,)
+        # 같은 격자점의 십진수와 step*dt 사이 반올림 차이만 허용한다.
+        active = t >= self.t_on or math.isclose(t, self.t_on, rel_tol=4e-16)
+        return (self.height if active else 0.0,)
 
 
 class Sine(Block):
@@ -530,8 +532,11 @@ class Scope(Block):
         return ()
 
     def record(self, t, u):
-        self.t.append(t)
         for i, v in enumerate(u):
             if isinstance(v, tuple):
                 raise ValueError(f"{self.name}: 벡터 신호는 Demux 로 풀어서 연결하세요")
+            if not math.isfinite(v):
+                raise ValueError(f"{self.name}[{i}] t={t:g}: 신호 발산 ({v})")
+        self.t.append(t)
+        for i, v in enumerate(u):
             self.data[i].append(v)

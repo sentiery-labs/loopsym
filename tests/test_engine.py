@@ -56,7 +56,7 @@ def test_rk4_accuracy():
 def test_pi_loop_baseline():
     bd, sc = make_pi_loop(continuous_pi)
     run(bd, 10.0, 0.01)
-    assert abs(sc.data[0][-1] - 1.000189) < 1e-6
+    assert abs(sc.data[0][-1] - 1.000183) < 1e-6
 
 
 def test_pendulum_pyfunction_baseline():
@@ -129,7 +129,7 @@ def test_subsystem_equals_flat():
     for mask in (False, True):
         bd, sc = make_pi_loop(sub_builder(mask))
         run(bd, 10.0, 0.01)
-        assert abs(sc.data[0][-1] - 1.000189) < 1e-6, f"mask={mask}"
+        assert abs(sc.data[0][-1] - 1.000183) < 1e-6, f"mask={mask}"
 
 
 def test_subsystem_feedthrough_analysis():
@@ -175,7 +175,7 @@ def test_discrete_pi_baseline():
         return add
     bd, sc = make_pi_loop(discrete_pi)
     run(bd, 10.0, 0.01)
-    assert abs(sc.data[0][-1] - 1.000087) < 1e-6
+    assert abs(sc.data[0][-1] - 1.000086) < 1e-6
 
 
 def test_sample_time_must_divide_dt():
@@ -212,7 +212,7 @@ def test_save_load_roundtrip(tmp_path):
     bd2 = load_json(p)
     sc2 = [b for b in bd2.blocks if isinstance(b, Scope)][0]
     run(bd2, 10.0, 0.01)
-    assert abs(sc2.data[0][-1] - 1.000189) < 1e-6
+    assert abs(sc2.data[0][-1] - 1.000183) < 1e-6
     # 좌표 보존: 다시 내보내도 같은 위치
     j1, j2 = export_json(bd2), json.loads(open(p, encoding="utf-8").read())
     pos1 = {b["name"]: (b["x"], b["y"]) for b in j1["blocks"]}
@@ -256,7 +256,7 @@ def test_pyfunction_def_form_closed_loop_and_roundtrip():
     bd.connect(kp, add[0]); bd.connect(ki, add[1]); bd.connect(add, plant)
     bd.connect(plant, sc)
     run(bd, 10.0, 0.01)
-    assert abs(sc.data[0][-1] - 1.000189) < 1e-6
+    assert abs(sc.data[0][-1] - 1.000183) < 1e-6
     # JSON 라운드트립 (def 형 expr 문자열 보존)
     j = export_json(bd)
     bd2 = load_json(j)

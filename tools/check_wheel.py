@@ -8,7 +8,7 @@
   2. `python -m loopsym --help` 도 동일
   3. __version__ == pyproject 버전
   4. 번들 PI 데모가 wheel 에 실려 있고 render_html 로 렌더된다
-  5. 네이티브 시뮬레이션이 회귀 기준값 y(10s)=1.000189 를 재현한다
+  5. 네이티브 시뮬레이션이 회귀 기준값 y(10s)=1.000183 를 재현한다
 CI 와 로컬에서 같은 스크립트를 쓴다 (.github/workflows/ci.yml).
 """
 
@@ -48,7 +48,7 @@ bd2 = load_json(model)
 sim = Simulator(bd2); sim.run(10.0, 0.01)
 sc = [b for b in sim.bd.blocks if isinstance(b, Scope)][0]
 y = sc.data[1][-1]
-assert abs(y - 1.000189) < 5e-7, f"y(10s)={y}"
+assert abs(y - 1.000183) < 5e-7, f"y(10s)={y}"
 print(f"wheel 내부 검증 OK — v{loopsym.__version__}, y(10s)={y:.6f}")
 """
 

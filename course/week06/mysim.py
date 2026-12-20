@@ -7,7 +7,7 @@
 채점:  python -m pytest test_week06.py -q
 """
 
-from myblocks import Scope
+from myblocks import Scope, Step
 
 
 def _make_state(bd):
@@ -23,7 +23,7 @@ def _make_state(bd):
     return offsets, x
 
 
-def _eval_outputs(bd, order, offsets, t, x):
+def _eval_outputs(bd, order, offsets, t, x, step_time=None):
     """[제공] 2단계 평가: ①상태 블록(입력 불필요 — 고리가 끊기는 이유!)
     ②feedthrough 블록(위상 순서). 반환: {블록: 입력 튜플}."""
     bstate = lambda b: tuple(x[offsets[b]:offsets[b] + b.state_size])
@@ -35,15 +35,16 @@ def _eval_outputs(bd, order, offsets, t, x):
     for b in order:
         if b.feedthrough:
             u = tuple(signals[bd.wires[(b, i)]] for i in range(b.n_in))
-            for i, v in enumerate(b.output(t, u, bstate(b))):
+            tt = step_time if step_time is not None and isinstance(b, Step) else t
+            for i, v in enumerate(b.output(tt, u, bstate(b))):
                 signals[(b, i)] = v
     return {b: tuple(signals[bd.wires[(b, i)]] for i in range(b.n_in))
             for b in bd.blocks}
 
 
-def _deriv(bd, order, offsets, t, x):
+def _deriv(bd, order, offsets, t, x, step_time):
     """[제공] 상태 미분 벡터 dx = f(t, x)."""
-    inputs = _eval_outputs(bd, order, offsets, t, x)
+    inputs = _eval_outputs(bd, order, offsets, t, x, step_time)
     dx = [0.0] * len(x)
     for b in bd.blocks:
         if b.state_size:
@@ -65,7 +66,8 @@ def simulate(bd, t_end, dt=0.01, method="rk4"):
             if isinstance(b, Scope):
                 b.record(t, inputs[b])
 
-        f = lambda tt, xx: _deriv(bd, order, offsets, tt, xx)
+        # 격자점에서 바뀌는 Step은 k4까지 이 구간의 입력을 유지한다.
+        f = lambda tt, xx: _deriv(bd, order, offsets, tt, xx, t)
         if method == "euler":
             # TODO 1 (오일러): x_{k+1} = x_k + dt * f(t, x_k)
             #   힌트: k1 = f(t, x)  →  새 x 를 리스트 컴프리헨션으로.

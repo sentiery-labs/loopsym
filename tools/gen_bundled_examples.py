@@ -3,9 +3,9 @@
     python tools/gen_bundled_examples.py
 
 wheel 에 패키지 데이터로 실리는 3종을 만든다 (UX 리뷰 차단 항목 4):
-  pi          — PI 폐루프 (마스크 PI 서브시스템, ex1/ex3 = 회귀 기준 y(10s)=1.000189)
+  pi          — PI 폐루프 (마스크 PI 서브시스템, ex1/ex3 = 회귀 기준 y(10s)=1.000183)
   pendulum    — 비선형 진자 + PD (ex2, θ(8s)=0.306499)
-  discrete_pi — 이산 PI Ts=0.01 (ex4, y(10s)=1.000087)
+  discrete_pi — 이산 PI Ts=0.01 (ex4, y(10s)=1.000086)
 
 뷰어 JS 의 demoModel() 폴백(원본 viewer.html 직접 열기 전용)은 pi 와 같은
 구조를 유지한다 — 정본은 이 파일이다.

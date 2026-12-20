@@ -1,6 +1,6 @@
 """6주차 정답 — mysim.py 대체용."""
 
-from myblocks import Scope
+from myblocks import Scope, Step
 
 
 def _make_state(bd):
@@ -15,7 +15,7 @@ def _make_state(bd):
     return offsets, x
 
 
-def _eval_outputs(bd, order, offsets, t, x):
+def _eval_outputs(bd, order, offsets, t, x, step_time=None):
     bstate = lambda b: tuple(x[offsets[b]:offsets[b] + b.state_size])
     signals = {}
     for b in bd.blocks:
@@ -25,14 +25,15 @@ def _eval_outputs(bd, order, offsets, t, x):
     for b in order:
         if b.feedthrough:
             u = tuple(signals[bd.wires[(b, i)]] for i in range(b.n_in))
-            for i, v in enumerate(b.output(t, u, bstate(b))):
+            tt = step_time if step_time is not None and isinstance(b, Step) else t
+            for i, v in enumerate(b.output(tt, u, bstate(b))):
                 signals[(b, i)] = v
     return {b: tuple(signals[bd.wires[(b, i)]] for i in range(b.n_in))
             for b in bd.blocks}
 
 
-def _deriv(bd, order, offsets, t, x):
-    inputs = _eval_outputs(bd, order, offsets, t, x)
+def _deriv(bd, order, offsets, t, x, step_time):
+    inputs = _eval_outputs(bd, order, offsets, t, x, step_time)
     dx = [0.0] * len(x)
     for b in bd.blocks:
         if b.state_size:
@@ -52,7 +53,8 @@ def simulate(bd, t_end, dt=0.01, method="rk4"):
         for b in bd.blocks:
             if isinstance(b, Scope):
                 b.record(t, inputs[b])
-        f = lambda tt, xx: _deriv(bd, order, offsets, tt, xx)
+        # 격자점에서 바뀌는 Step은 k4까지 이 구간의 입력을 유지한다.
+        f = lambda tt, xx: _deriv(bd, order, offsets, tt, xx, t)
         if method == "euler":
             k1 = f(t, x)
             x = [xi + dt * d for xi, d in zip(x, k1)]

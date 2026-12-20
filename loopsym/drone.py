@@ -179,7 +179,7 @@ class QuadPlant(Block):
     같은 frame 의 Mixer 와 자기일관(폐루프 안정의 핵심). 포트 수는 프레임의
     로터 수(4/4/6/8)를 따르고 출력 13개는 불변.
     출력: [qw qx qy qz | p q r | pN pE pD | vN vE vD]  (0..12)
-    파라미터 기본값 = mc/quad_plant_params.m (호버 = 모터 0.5).
+    max_thrust 는 전체 모터의 합산 최대 추력 [N]. 기본 기체 1 kg 은 0.5 에서 호버.
     """
 
     n_out = 13
@@ -188,7 +188,7 @@ class QuadPlant(Block):
 
     def __init__(self, m=1.0, g=9.81, ixx=0.02, iyy=0.02, izz=0.04,
                  arm=0.25, c_m=0.06, roll0=0.0, pitch0=0.0, yaw0=0.0,
-                 z0=0.0, frame="quad_x", ground=False, name=None):
+                 z0=0.0, frame="quad_x", ground=False, name=None, max_thrust=19.62):
         super().__init__(name)
         self.ground = ground        # 지면 모델: pD≥0 에서 추력<mg 면 정지 (지상 시동용)
         if frame not in _FRAMES:
@@ -201,7 +201,12 @@ class QuadPlant(Block):
         self.ixx, self.iyy, self.izz = ixx, iyy, izz
         self.inertia = (ixx, iyy, izz)
         self.arm, self.c_m = arm, c_m
-        self.kF = 2.0 * m * g / self.n_in         # 호버 시 모터당 u=0.5
+        for label, value in (("m", m), ("ixx", ixx), ("iyy", iyy), ("izz", izz),
+                             ("max_thrust", max_thrust)):
+            if not math.isfinite(value) or value <= 0:
+                raise ValueError(f"{label} 은 유한한 양수여야 합니다.")
+        self.max_thrust = max_thrust
+        self.kF = max_thrust / self.n_in
         self.roll0, self.pitch0, self.yaw0, self.z0 = roll0, pitch0, yaw0, z0
 
     def initial(self):

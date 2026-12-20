@@ -1,6 +1,6 @@
 """7주차 채점기 — ★브리지★: 내 엔진의 결과 = 정식 loopsym = 회귀 기준값.
 
-기준값 (정식판 예제 회귀값, 6자리): ex1 y(10s)=1.000189, ex2 θ(8s)=0.306499.
+기준값 (정식판 예제 회귀값, 6자리): ex1 y(10s)=1.000183, ex2 θ(8s)=0.306499.
 """
 
 import os
@@ -16,7 +16,7 @@ import mybs                                             # noqa: E402  (제공 �
 import mymodel                                          # noqa: E402  (학생 모델)
 import loopsym as bs                                   # noqa: E402  (정답 오라클)
 
-EX1_Y10 = 1.000189
+EX1_Y10 = 1.000183
 EX2_TH8 = 0.306499
 
 
@@ -38,7 +38,7 @@ def test_pi_loop_matches_reference():
     bd, sc = mymodel.build_pi_loop()
     mybs.simulate(bd, 10.0, 0.01)
     assert sc.data[0][-1] == pytest.approx(EX1_Y10, abs=5e-7), \
-        "회귀 기준값(1.000189)과 6자리 불일치 — 배선/게인을 확인"
+        "회귀 기준값(1.000183)과 6자리 불일치 — 배선/게인을 확인"
 
 
 def test_pi_loop_matches_loopsym_pointwise():

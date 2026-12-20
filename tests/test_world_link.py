@@ -163,7 +163,8 @@ def test_rerun_sends_reset_and_matches():
         n1 = len(sc.t)
         first = [list(ch) for ch in sc.data]
         sim.run(T_END, DT)
-        second = [ch[n1:] for ch in sc.data]
+        assert len(sc.t) == n1
+        second = sc.data
         assert w.wait_for("bye")
     assert first == second
     assert _types(w).count("reset") == 2
@@ -253,7 +254,7 @@ def test_viewer_defs_match_python_ports():
         assert f"nOut: () => {n_out}" in d, cls
         for p in _PARAMS[cls]:
             assert f"{p}:" in d.split("defaults:")[1].split("}")[0], f"{cls}.{p} 기본값 없음"
-    assert "13 + Number(p.n_motors)" in _viewer_def(src, "WorldLink")
+    assert "13 + Number(b.params.n_motors)" in _viewer_def(src, "WorldLink")
     assert "ground:" in _viewer_def(src, "QuadPlant")
     assert 'hasBlockType(model, "WorldLink")' in src
 
@@ -276,7 +277,7 @@ def test_example_ex12_runs_against_fake_world():
     assert "광개토관" in ex12.__doc__
 
 
-def test_example_ex12_summary_reports_collision(capsys):
+def test_example_ex12_summary_reports_collision(capsys, tmp_path):
     """충돌로 멈추면 (출력은 한 샘플 늦어 Scope 에 안 남아도) 요약에 충돌이 나와야 한다."""
     import importlib.util
     import os
@@ -284,6 +285,7 @@ def test_example_ex12_summary_reports_collision(capsys):
     spec = importlib.util.spec_from_file_location("ex12_sentiery_world", path)
     ex12 = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(ex12)
+    ex12.__file__ = str(tmp_path / "ex12_sentiery_world.py")
     with FakeWorld(respond=_hit_at_3) as w:
         rc = ex12.main(["--port", str(w.port), "--t-end", "0.4", "--no-camera"])
     out = capsys.readouterr().out

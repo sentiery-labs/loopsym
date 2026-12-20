@@ -105,6 +105,7 @@
   }
   #bsBar .brand .mode.srv { color: var(--accent); border-color: var(--accent); font-weight: 600; }
   #bsBar label { color: var(--ink-2); font-size: 12.5px; display: flex; gap: 6px; align-items: center; }
+  #bsBar label[hidden] { display: none; }
   #bsBar label .mono-k { font-family: ui-monospace, Consolas, monospace; }
   #bsBar input[type=text] {
     width: 64px; padding: 4.5px 8px; border: 1px solid var(--line); border-radius: 7px;
@@ -244,7 +245,7 @@
   /* ---------- scopes ---------- */
   #bsScopes {
     border-top: 1px solid var(--line); background: var(--panel);
-    padding: 10px 16px 14px; max-height: 42vh; overflow-y: auto;
+    padding: 10px 16px 14px; max-height: min(42vh, 260px); overflow-y: auto;
   }
   .scope-card { margin: 6px 0 16px; }
   .scope-head { display: flex; align-items: baseline; gap: 14px; margin-bottom: 5px; }
@@ -254,6 +255,7 @@
     margin-left: auto; padding: 2px 9px; font-size: 11px;
     font-family: ui-monospace, Consolas, monospace; color: var(--ink-2);
   }
+  .scope-head .pop + .pop { margin-left: 0; }
   .legend { display: flex; gap: 14px; font-size: 12px; color: var(--ink-2); }
   .legend .chip { display: inline-block; width: 14px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 5px; }
   /* Scope = 계측기 스크린: 테마와 무관하게 항상 어둡다 */
@@ -403,11 +405,29 @@ const EMBEDDED = /*__MODEL_JSON__*/null;
 const SIM_DEFAULTS = /*__SIM_DEFAULTS__*/null;
 // render_html(save_name=) 이 심는 저장 파일명 (과제 제출용 — 주차 폴더에 덮어쓰기)
 const SAVE_NAME = /*__SAVE_NAME__*/null;
-if (SIM_DEFAULTS) {
-  addEventListener("DOMContentLoaded", () => {
-    document.getElementById("inTend").value = String(SIM_DEFAULTS.t_end);
-    document.getElementById("inDt").value = String(SIM_DEFAULTS.dt);
-  });
+function settings(t_end, dt, solver = "rk4") {
+  if (solver !== "rk4") throw new Error("지원하는 솔버는 rk4 입니다.");
+  if (![t_end, dt].every(Number.isFinite) || t_end < 0 || dt <= 0)
+    throw new Error("유한한 t_end ≥ 0, dt > 0 이 필요합니다.");
+  const n = t_end / dt;
+  if (!Number.isFinite(n) || (t_end > 0 && n < 0.5) || Math.abs(n - Math.round(n)) > 1e-8)
+    throw new Error("t_end 는 dt 의 정수배여야 합니다.");
+  return {t_end, dt, solver};
+}
+function readSettings() {
+  const t = document.getElementById("inTend").value.trim();
+  return settings(t ? Number(t) : NaN, Number(document.getElementById("inDt").value));
+}
+function restoreSettings(m, fallback = null) {
+  if (m.schema_version !== undefined && m.schema_version !== 1)
+    throw new Error("지원하지 않는 모델 schema_version");
+  const s = m.simulation || fallback || {t_end: 10, dt: 0.01};
+  settings(s.t_end, s.dt, s.solver);
+  document.getElementById("inTend").value = String(s.t_end);
+  document.getElementById("inDt").value = String(s.dt);
+}
+function modelWithSettings(m) {
+  return {...m, schema_version: 1, simulation: readSettings()};
 }
 // render_html() 이 파이썬 엔진 소스를 심는 자리 ({파일명: 소스}). 원본
 // viewer.html 을 직접 열면 null — 이때는 옆의 .py 파일을 fetch 한다 (HTTP 서빙 필요).
@@ -503,8 +523,8 @@ const LIB = {
     summary: p => String(p.topic) },
   // 드론 팔레트 (loopsym.drone, PX4 v1.16 — CLD-P65)
   // pin/pout: 포트 이름 (라벨+호버 툴팁) — 파이썬 블록 docstring 의 포트 순서와 동일
-  QuadPlant: { cat: "plant", tag: "6-DoF", nIn: p => FRAME_N[p.frame] || 4, nOut: () => 13,
-    defaults: { frame: "quad_x", m: 1.0, g: 9.81, ixx: 0.02, iyy: 0.02, izz: 0.04,
+  QuadPlant: { cat: "plant", tag: "6-DoF", nIn: b => FRAME_N[b.params.frame] || 4, nOut: () => 13,
+    defaults: { frame: "quad_x", m: 1.0, g: 9.81, max_thrust: 19.62, ixx: 0.02, iyy: 0.02, izz: 0.04,
                 arm: 0.25, c_m: 0.06, roll0: 0.0, pitch0: 0.0, yaw0: 0.0, z0: 0.0, ground: false },
     pin: ["m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8"],
     pout: ["qw", "qx", "qy", "qz", "p", "q", "r", "pN", "pE", "pD", "vN", "vE", "vD"],
@@ -527,7 +547,7 @@ const LIB = {
     pin: ["n_sp", "e_sp", "d_sp", "yaw_sp", "pN", "pE", "pD", "vN", "vE", "vD"],
     pout: ["roll_cmd", "pitch_cmd", "yaw_cmd", "thrust"],
     summary: p => `Ts=${p.st}` },
-  Mixer: { cat: "allocation", tag: "mix", nIn: () => 4, nOut: p => FRAME_N[p.frame] || 4,
+  Mixer: { cat: "allocation", tag: "mix", nIn: () => 4, nOut: b => FRAME_N[b.params.frame] || 4,
     defaults: { frame: "quad_x" },
     pin: ["tx", "ty", "tz", "thrust"],
     pout: ["m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8"],
@@ -588,7 +608,7 @@ const LIB = {
     pout: ["m1", "m2", "m3", "m4"],
     summary: p => "실펌웨어 " + String(p.transport) },
   // SENTIERY 3D 월드 lockstep 연동 (loopsym.world — 서버 모드/파이썬 스크립트 전용)
-  WorldLink: { cat: "interfaces", tag: "3D 월드", nIn: p => 13 + Number(p.n_motors), nOut: () => 3,
+  WorldLink: { cat: "interfaces", tag: "3D 월드", nIn: b => 13 + Number(b.params.n_motors), nOut: () => 3,
     defaults: { host: "127.0.0.1", port: 9431, st: 0.04, n_motors: 4, stop_on_collision: true,
                 connect_timeout: 5.0, hello_timeout: 30.0, frame_timeout: 5.0 },
     pin: ["qw", "qx", "qy", "qz", "p", "q", "r", "pN", "pE", "pD", "vN", "vE", "vD",
@@ -601,6 +621,7 @@ const TAG_COLOR = { source: "var(--tag-src)", math: "var(--tag-math)", state: "v
 
 /* ---------------- 모델 상태 ---------------- */
 let model = EMBEDDED ? JSON.parse(JSON.stringify(EMBEDDED)) : demoModel();
+restoreSettings(model, SIM_DEFAULTS);
 const initialModel = JSON.stringify(model);
 let nextId = 0;
 (function scanIds(m) { for (const b of m.blocks) { nextId = Math.max(nextId, b.id + 1); if (b.inner) scanIds(b.inner); } })(model);
@@ -697,7 +718,7 @@ function fmtPoly(c, sym = "s") {
   });
   return (terms.join("+") || "0").replace(/\+−/g, "−");
 }
-const fmtNum = v => (typeof v === "number" && Math.abs(v) >= 1000) ? String(v) : String(v);
+const fmtNum = v => typeof v === "number" && String(v).length > 7 ? String(+v.toPrecision(4)) : String(v);
 
 /* ---------------- SVG 렌더링 ---------------- */
 const svg = document.getElementById("bsSvg");
@@ -967,8 +988,8 @@ function drawShape(g, b) {
       for (let i = 0; i < nOut(b); i++)
         txt(g, { class: "portlbl", x: b.x + w - 10, y: portY(b, i, nOut(b)) + 3, "text-anchor": "end", "font-size": 9.5 },
             ioLbl("Outport", i, "y" + i));
-      txt(g, { class: "btag", x: cx, y: cy + 3, fill: TAG_COLOR.sub, "text-anchor": "middle" }, "subsystem");
-      txt(g, { class: "bsum", x: cx, y: cy + 16 }, "더블클릭 → 열기");
+      txt(g, { class: "btag", x: cx, y: b.y + 15, fill: TAG_COLOR.sub, "text-anchor": "middle" }, "subsystem");
+      txt(g, { class: "bsum", x: cx, y: b.y + h - 9 }, "더블클릭 → 열기");
       break;
     }
     default: {   // PyFunction 및 일반 rect
@@ -1100,6 +1121,10 @@ function renderCrumb() {
     c.appendChild(btn);
   };
   mk("root", 0, path.length === 0);
+  const fit = document.createElement("button");
+  fit.textContent = "전체 보기";
+  fit.title = "Space · 휠로 확대/축소";
+  fit.addEventListener("click", () => fitView());
   let m = model;
   path.forEach((id, i) => {
     const b = m.blocks.find(b => b.id === id);
@@ -1108,11 +1133,13 @@ function renderCrumb() {
     mk(b ? b.name : "?", i + 1, i === path.length - 1);
     if (b) m = b.inner;
   });
+  c.appendChild(fit);
 }
 function navigateTo(depth) {
   path = path.slice(0, depth);
   fixModel(model);
   select(null);
+  fitView();
 }
 function fixModel(m) {   // 포트 수 변경으로 무효해진 와이어 정리 (재귀)
   const find = id => m.blocks.find(b => b.id === id);
@@ -1176,7 +1203,7 @@ function fitView() {
     x0 = Math.min(x0, b.x); y0 = Math.min(y0, b.y);
     x1 = Math.max(x1, b.x + bW(b)); y1 = Math.max(y1, b.y + bH(b) + 20);
   }
-  const pad = 40;
+  const pad = 28;
   setZoom(Math.min((r.width - 2 * pad) / Math.max(x1 - x0, 1),
                    (r.height - 2 * pad) / Math.max(y1 - y0, 1), 2));
   canvasWrap.scrollLeft = (x0 + x1) / 2 * zoom - r.width / 2;
@@ -1211,7 +1238,7 @@ svg.addEventListener("pointerdown", ev => {
       }
       if (isDoubleTap("b" + id)) {              // 더블클릭: 서브시스템 열기 / ƒ 편집기
         const b = blk(id);
-        if (b?.type === "Subsystem") { path.push(b.id); select(null); return; }
+        if (b?.type === "Subsystem") { path.push(b.id); select(null); fitView(); return; }
         if (b?.type === "PyFunction") { openFnEditor(b); return; }
       }
       if (!ids.includes(id)) { ids = [id]; select({ kind: "blocks", ids }); }
@@ -1558,8 +1585,8 @@ function addBlock(type) {
   const wrap = document.getElementById("bsCanvasWrap");
   const b = { id: nextId++, type, name: type.toLowerCase() + counters[type],
     params: JSON.parse(JSON.stringify(LIB[type].defaults)),
-    x: Math.round((wrap.scrollLeft + 240 + (counters[type] % 5) * 30) / 10) * 10,
-    y: Math.round((wrap.scrollTop + 340 + (counters[type] % 5) * 30) / 10) * 10 };
+    x: Math.round((wrap.scrollLeft + wrap.clientWidth * .25) / zoom / 10) * 10 + (counters[type] % 5) * 20,
+    y: Math.round((wrap.scrollTop + wrap.clientHeight * .4) / zoom / 10) * 10 + (counters[type] % 5) * 20 };
   if (type === "Subsystem")
     b.inner = { blocks: [
       { id: 0, type: "Inport", name: "in0", params: { index: 0 }, x: 100, y: 150 },
@@ -1650,8 +1677,11 @@ function renderInspector() {
   const mkField = (label, value, onChange) => {
     const f = document.createElement("div"); f.className = "field";
     const l = document.createElement("label"); l.textContent = label;
-    const i = document.createElement("input"); i.type = "text"; i.value = value;
-    i.addEventListener("change", () => { onChange(i.value); render(); });
+    const i = document.createElement("input");
+    const flag = typeof value === "boolean";
+    i.type = flag ? "checkbox" : "text";
+    if (flag) i.checked = value; else i.value = value;
+    i.addEventListener("change", () => { onChange(flag ? i.checked : i.value); render(); });
     f.append(l, i); box.appendChild(f);
   };
   const head = document.createElement("div");
@@ -1662,18 +1692,25 @@ function renderInspector() {
   for (const p in b.params) {
     if (b.type === "PyFunction" && p === "expr") continue;   // expr 는 코드 편집기에서
     const cur_ = b.params[p];
+    if (typeof cur_ === "boolean") {
+      mkField(p, cur_, v => { b.params[p] = v; });
+      continue;
+    }
     mkField(p, Array.isArray(cur_) ? cur_.join(", ") : (cur_ === null ? "(callable — 실행 불가)" : String(cur_)),
       v => {
         if (b.type === "Subsystem") {          // 마스크 파라미터: 빈 값 = 삭제, 숫자면 숫자로
           if (v.trim() === "") { delete b.params[p]; return; }
-          const n = parseFloat(v);
-          b.params[p] = isNaN(n) ? v : n;
+          const n = Number(v);
+          b.params[p] = Number.isFinite(n) ? n : v;
           return;
         }
         if (Array.isArray(cur_)) {
           b.params[p] = v.split(",").map(s => isNaN(parseFloat(s)) ? s.trim() : parseFloat(s));
         } else if (typeof cur_ === "number") {
-          const n = parseFloat(v); if (!isNaN(n)) b.params[p] = n;
+          if (v.trim().startsWith("$")) b.params[p] = v.trim();
+          else if (v.trim() && Number.isFinite(Number(v))) b.params[p] = Number(v);
+        } else if (typeof cur_ === "string" && cur_.startsWith("$") && v.trim() && Number.isFinite(Number(v))) {
+          b.params[p] = Number(v);
         } else {
           b.params[p] = v;
         }
@@ -1701,7 +1738,7 @@ function renderInspector() {
       render();
     });
     mrow.append(nameIn, valIn); box.append(mrow, addBtn);
-    mkBtn("열기 (더블클릭)", "", () => { path.push(b.id); select(null); });
+    mkBtn("열기 (더블클릭)", "", () => { path.push(b.id); select(null); fitView(); });
     mkBtn("⊟ 서브시스템 풀기", "", () => ungroup(b));
   } else {
     mkBtn("⊞ 서브시스템으로 묶기", "", () => groupSelection([b.id]));
@@ -1773,6 +1810,9 @@ async function initEngine() {
       break;
     } catch (e) { tried.push(u); }
   }
+  if (!py && !SERVER_KEY)
+    throw new Error("Pyodide 로드 실패 — 공유용 HTML 재실행에는 인터넷이 필요합니다. " +
+      "오프라인에서는 모델을 저장해 로컬 Python에서 실행하세요.");
   if (!py)
     throw new Error("Pyodide 로드 실패 — 첫 실행은 인터넷(CDN)이 필요합니다. " +
       "오프라인 복구 2단계: ① python -m pip install \"loopsym[server]\" " +
@@ -1905,12 +1945,11 @@ async function runSim() {
   }
   try {
     simBusy = true;
-    fixModel(model);
-    const tEnd = parseFloat(document.getElementById("inTend").value);
-    const dt = parseFloat(document.getElementById("inDt").value);
-    if (!(tEnd > 0) || !(dt > 0)) throw new Error("t_end, dt 는 양수여야 합니다.");
-
+    model = modelWithSettings(model);
+    const {t_end: tEnd, dt} = model.simulation;
+    if (tEnd === 0) throw new Error("t_end 는 양수여야 합니다.");
     if (serverWs) {                       // ---- 서버 모드: 스트리밍 + 정지 가능 ----
+      clearScopes();
       btn.textContent = "■ 정지";
       status("로컬 서버에서 실행 중…", "busy");
       const stats = await runOnServer(tEnd, dt);
@@ -1942,6 +1981,23 @@ async function runSim() {
 
 /* ---------------- Scope 차트 ---------------- */
 let lastScopes = null;
+function clearScopes() {
+  lastScopes = null;
+  document.getElementById("bsScopes").replaceChildren();
+}
+function scopeCsv(s) {
+  const quote = x => '"' + String(x).replace(/^[=+@\-\t\r]/, "'$&").replaceAll('"', '""') + '"';
+  const header = ["time_s", ...s.data.map((_, i) => quote(s.labels[i] ?? "in" + i))].join(",");
+  const rows = s.t.map((t, i) => [t, ...s.data.map(ch => ch[i])].join(","));
+  return "\uFEFF" + [header, ...rows].join("\r\n") + "\r\n";
+}
+function download(blob, name) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
 const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 function drawScopes(scopes) {
   lastScopes = scopes;
@@ -1958,9 +2014,12 @@ function drawScopes(scopes) {
           `<span><span class="chip" style="background:${seriesColors[i % 4]}"></span>${labels[i] ?? "in" + i}</span>`).join("")}</div>`
       : "";
     card.innerHTML = `<div class="scope-head"><b>${s.disp}</b>${legend}
-        <button class="pop" title="새 창에서 보기">⧉ 새 창</button></div>
+        <button class="pop csv" title="모든 표본 저장">CSV</button>
+        <button class="pop open" title="새 창에서 보기">⧉ 새 창</button></div>
       <div class="scope-plot"><canvas height="190"></canvas><div class="tip"></div></div>`;
-    card.querySelector(".pop").addEventListener("click", () => popOutScope(s, seriesColors));
+    card.querySelector(".open").addEventListener("click", () => popOutScope(s, seriesColors));
+    card.querySelector(".csv").addEventListener("click", () =>
+      download(new Blob([scopeCsv(s)], {type: "text/csv;charset=utf-8"}), s.disp.replaceAll("/", "_") + ".csv"));
     box.appendChild(card);
     plotScope(card.querySelector("canvas"), card.querySelector(".tip"), s, seriesColors, labels);
   }
@@ -2097,15 +2156,16 @@ const fmt = v => Math.abs(v) < 1e-11 ? "0" : (Math.abs(v) >= 1000 || (Math.abs(v
 /* ---------------- Python 코드 생성 (서브시스템 = 내부 Diagram 먼저) ---------------- */
 function pyRepr(v) {
   if (v === null) return "None";
+  if (typeof v === "boolean") return v ? "True" : "False";
   if (Array.isArray(v)) return "[" + v.map(pyRepr).join(", ") + "]";
   if (typeof v === "string") return JSON.stringify(v);
   return String(v);
 }
 function genPython() {
-  const tEnd = document.getElementById("inTend").value, dt = document.getElementById("inDt").value;
+  const {t_end: tEnd, dt} = readSettings();
   const used = new Set(["bd", "run", "Diagram"]);
   const vname = base => {
-    let v = base.replace(/[^A-Za-z0-9_]/g, "_").replace(/^(\d)/, "_$1") || "b";
+    let v = "b_" + base.replace(/[^A-Za-z0-9_]/g, "_");
     while (used.has(v)) v += "_";
     used.add(v); return v;
   };
@@ -2149,14 +2209,19 @@ function genPython() {
 document.getElementById("btnRun").addEventListener("click", () => serverRun ? stopServer() : runSim());
 document.getElementById("btnReset").addEventListener("click", () => {
   model = JSON.parse(initialModel);
+  restoreSettings(model, SIM_DEFAULTS);
+  clearScopes();
+  if (EMBEDDED_SCOPES) drawScopes(toScopeCards(EMBEDDED_SCOPES));
   nextId = 0;
   (function scanIds(m) { for (const b of m.blocks) { nextId = Math.max(nextId, b.id + 1); if (b.inner) scanIds(b.inner); } })(model);
-  counters = {}; path = []; select(null); status("처음 열었을 때의 모델로 되돌렸습니다.", "");
+  counters = {}; path = []; select(null); fitView(); status("처음 열었을 때의 모델로 되돌렸습니다.", "");
 });
 document.getElementById("btnNew").addEventListener("click", () => {
   if (cur().blocks.length && !confirm("현재 다이어그램을 지우고 빈 캔버스에서 새로 시작할까요?\n(되돌리기 버튼으로 처음 모델로 복구할 수 있습니다)")) return;
   model = { blocks: [], wires: [] };
-  nextId = 0; counters = {}; path = []; select(null);
+  restoreSettings(model);
+  clearScopes();
+  nextId = 0; counters = {}; path = []; select(null); fitView();
   status("빈 캔버스 — 왼쪽 팔레트에서 블록을 추가하세요.", "");
 });
 const dlg = document.getElementById("dlgCode");
@@ -2175,12 +2240,10 @@ document.getElementById("btnCopy").addEventListener("click", async () => {
 
 /* ---------------- 모델 저장 / 열기 (파이썬 save_json/load_json 과 호환) ---------------- */
 document.getElementById("btnSave").addEventListener("click", () => {
-  const blob = new Blob([JSON.stringify(model, null, 1)], { type: "application/json" });
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = SAVE_NAME || "loopsym_model.json";
-  a.click();
-  URL.revokeObjectURL(a.href);
+  try {
+    const blob = new Blob([JSON.stringify(modelWithSettings(model), null, 1)], { type: "application/json" });
+    download(blob, SAVE_NAME || "loopsym_model.json");
+  } catch (e) { status("저장 실패: " + e.message, "err"); return; }
   status(SAVE_NAME
     ? `${SAVE_NAME} 내려받음 — 주차 폴더의 같은 이름 파일에 덮어쓰면 제출 완료.`
     : "모델 JSON 을 내려받았습니다.", "ok");
@@ -2192,11 +2255,20 @@ document.getElementById("fileLoad").addEventListener("change", async ev => {
   try {
     const j = JSON.parse(await f.text());
     if (!Array.isArray(j.blocks) || !Array.isArray(j.wires)) throw new Error("blocks/wires 배열이 없습니다.");
-    for (const b of j.blocks) if (!LIB[b.type]) throw new Error(`알 수 없는 블록 타입: ${b.type}`);
+    (function prepare(m) {
+      for (const b of m.blocks) {
+        if (!LIB[b.type]) throw new Error(`알 수 없는 블록 타입: ${b.type}`);
+        if (b.type === "QuadPlant" && b.params.max_thrust === undefined)
+          b.params.max_thrust = 2 * (b.params.m ?? 1) * (b.params.g ?? 9.81);
+        if (b.inner) prepare(b.inner);
+      }
+    })(j);
+    restoreSettings(j);
+    clearScopes();
     model = j;
     nextId = 0;
     (function scanIds(m) { for (const b of m.blocks) { nextId = Math.max(nextId, b.id + 1); if (b.inner) scanIds(b.inner); } })(model);
-    path = []; select(null);
+    path = []; select(null); fitView();
     status(`'${f.name}' 을 불러왔습니다.`, "ok");
   } catch (e) { status("불러오기 실패: " + e.message, "err"); }
   ev.target.value = "";
@@ -2209,5 +2281,6 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => last
 render();
 // render_html(embed_scopes=True) 이 심은 '방금 실행'의 파형을 열자마자 표시
 if (EMBEDDED_SCOPES) drawScopes(toScopeCards(EMBEDDED_SCOPES));
-tryServer();   // 로컬 서버가 있으면 자동 감지 — 없으면 Pyodide 모드 유지
+if (EMBEDDED && model.blocks.length) fitView();
+if (SERVER_KEY) tryServer();   // 키를 제외한 공유용 뷰어는 브라우저에서만 실행
 </script>

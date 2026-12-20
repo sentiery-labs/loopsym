@@ -92,6 +92,7 @@ class Diagram:
 
     def __init__(self):
         self.blocks = []
+        self.simulation = {}  # 최상위 모델에 저장된 솔버와 시간 설정
         # 입력 포트 하나당 드라이버는 하나: {(dst_block, dst_idx): (src_block, src_idx)}
         self.wires = {}
 

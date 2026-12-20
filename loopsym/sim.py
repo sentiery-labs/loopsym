@@ -17,10 +17,27 @@ Simulink 의 ode4 (Runge-Kutta, fixed-step) 에 해당한다.
   블록(PID 등)이 minor step 의 입력으로 다시 계산되는 일이 없다.
 """
 
+from bisect import bisect_right
+import math
 import warnings
 
 from .core import Diagram, Port
-from .blocks import Scope, Subsystem, Inport, Outport
+from .blocks import Scope, Step, Subsystem, Inport, Outport
+
+
+def simulation_settings(diagram, t_end=None, dt=None):
+    """호출 인자, 모델에 저장한 조건, 기본값 순으로 선택한다."""
+    saved = diagram.simulation
+    if saved.get("solver", "rk4") != "rk4":
+        raise ValueError("지원하는 솔버는 rk4 입니다.")
+    t_end = float(saved.get("t_end", 10.0) if t_end is None else t_end)
+    dt = float(saved.get("dt", 0.01) if dt is None else dt)
+    if not (math.isfinite(dt) and dt > 0 and math.isfinite(t_end) and t_end >= 0):
+        raise ValueError("유한한 t_end ≥ 0, dt > 0 이 필요합니다.")
+    steps = t_end / dt
+    if not math.isfinite(steps) or (t_end > 0 and steps < .5) or abs(steps - round(steps)) > 1e-8:
+        raise ValueError("t_end 는 dt 의 정수배여야 합니다.")
+    return {"t_end": t_end, "dt": dt, "solver": "rk4"}
 
 
 def flatten(bd):
@@ -74,6 +91,7 @@ def flatten(bd):
 
 class Simulator:
     def __init__(self, diagram):
+        self.model = diagram
         self.bd = flatten(diagram)
         diagram = self.bd
         self.order = diagram.compile()
@@ -115,7 +133,7 @@ class Simulator:
             self._held[b] = y
         return y
 
-    def _eval_outputs(self, t, x, hits=frozenset()):
+    def _eval_outputs(self, t, x, hits=frozenset(), step_time=None):
         """블록 출력 계산. 반환: ({Port: 값}, {블록: 입력 튜플})
 
         hits: 이 major step 에서 샘플 시점인 블록들. 기본값(빈 집합)은 RK4
@@ -135,7 +153,8 @@ class Simulator:
         for b in self.order:
             if b.feedthrough:
                 u = tuple(signals[self.bd.wires[Port(b, i)]] for i in range(b.n_in))
-                y = self._block_output(b, t, u, x, hits)
+                source_t = step_time if step_time is not None and isinstance(b, Step) else t
+                y = self._block_output(b, source_t, u, x, hits)
                 for i, v in enumerate(y):
                     signals[Port(b, i)] = v
         # 모든 신호가 정해진 뒤에야 각 블록의 입력 튜플을 만들 수 있다
@@ -146,41 +165,49 @@ class Simulator:
         }
         return signals, inputs
 
-    def _deriv(self, t, x):
-        _, inputs = self._eval_outputs(t, x)
+    def _deriv(self, t, x, step_time):
+        _, inputs = self._eval_outputs(t, x, step_time=step_time)
         dx = [0.0] * self.n_states
         for b in self.bd.blocks:
             if b.state_size:
                 d = b.derivative(t, inputs[b], self._block_state(b, x))
                 for i, v in enumerate(d):
+                    if not math.isfinite(v):
+                        raise ValueError(f"{b.name}[{i}] t={t:g}: 미분값 발산 ({v})")
                     dx[self.offsets[b] + i] = v
         return dx
 
-    def run(self, t_end, dt=0.01):
+    def run(self, t_end=None, dt=None):
         """0 부터 t_end 까지 고정 스텝 dt 로 시뮬레이션."""
         for _ in self.iter_run(t_end, dt):
             pass
         return self
 
-    def iter_run(self, t_end, dt=0.01):
+    def iter_run(self, t_end=None, dt=None):
         """run() 의 제너레이터 판 — 매 major step 이 끝난 뒤 (step, t) 를 yield.
 
         스텝 사이에 다른 일을 끼워야 하는 호출자용: 서버 모드의 결과
         스트리밍/정지 확인, 실시간 러너의 페이싱 등. run() 과 의미론이
         완전히 같다 (run 자체가 이 제너레이터를 소비한다)."""
-        x = self._initial_state()
-        self.xd = {b: tuple(b.dinitial()) for b in self.discrete}
-        self._held = {}
+        settings = simulation_settings(self.model, t_end, dt)
+        t_end, dt = settings["t_end"], settings["dt"]
         # 샘플 블록의 sample_time 은 dt 의 정수배여야 한다 (Simulink 의 rate 규칙)
         period = {}
         for b in self.sampled:
             m = b.sample_time / dt
-            if b.sample_time <= 0 or abs(m - round(m)) > 1e-6:
+            if not math.isfinite(m) or round(m) < 1 or abs(m - round(m)) > 1e-8:
                 raise ValueError(
                     f"{b.name}: sample_time({b.sample_time})은 dt({dt})의 양의 정수배여야 함")
             period[b] = round(m)
         n = round(t_end / dt)
+        self.model.simulation = settings
+        self._held = {}
+        for b in self.bd.blocks:
+            if isinstance(b, Scope):
+                b.t, b.data = [], [[] for _ in range(b.n_in)]
         try:
+            x = self._initial_state()
+            self.xd = {b: tuple(b.dinitial()) for b in self.discrete}
             yield from self._steps(x, n, dt, period)
         except BaseException:
             # 실행 중 난 예외(또는 GeneratorExit = 호출자가 중간에 멈춤)가 그대로
@@ -202,8 +229,18 @@ class Simulator:
                 errors.append((b, e))
         return errors
 
+    def _rk4(self, x, t, h):
+        # Step 은 [t, t+h) 값으로 고정한다. 연속 신호의 k4 시각은 정확히 t+h.
+        k1 = self._deriv(t, x, t)
+        k2 = self._deriv(t + h / 2, [v + h / 2 * k for v, k in zip(x, k1)], t)
+        k3 = self._deriv(t + h / 2, [v + h / 2 * k for v, k in zip(x, k2)], t)
+        k4 = self._deriv(t + h, [v + h * k for v, k in zip(x, k3)], t)
+        return [v + h / 6 * (a + 2*b + 2*c + d)
+                for v, a, b, c, d in zip(x, k1, k2, k3, k4)]
+
     def _steps(self, x, n, dt, period):
         """iter_run 의 스텝 루프 본체."""
+        edges = sorted({b.t_on for b in self.bd.blocks if isinstance(b, Step)})
         for step in range(n + 1):
             t = step * dt          # 누적 덧셈 대신 곱셈 — 부동소수점 드리프트 방지
             # --- major step: 출력 계산, Scope 기록 ---
@@ -218,14 +255,15 @@ class Simulator:
             # 이산 출력은 이 구간 [t, t+dt) 동안 y(k)=f(xd(k)) 로 상수 = ZOH.
             # 그래서 update 는 반드시 RK4 "다음"에 한다 — 먼저 하면 연속 적분이
             # 한 샘플 이른 값 xd(k+1) 을 보게 된다.
-            k1 = self._deriv(t, x)
-            k2 = self._deriv(t + dt / 2, [xi + dt / 2 * k for xi, k in zip(x, k1)])
-            k3 = self._deriv(t + dt / 2, [xi + dt / 2 * k for xi, k in zip(x, k2)])
-            k4 = self._deriv(t + dt, [xi + dt * k for xi, k in zip(x, k3)])
-            x = [
-                xi + dt / 6 * (a + 2 * b_ + 2 * c + d)
-                for xi, a, b_, c, d in zip(x, k1, k2, k3, k4)
-            ]
+            if self.n_states and step < n:
+                end = (step + 1) * dt
+                start = t
+                i = bisect_right(edges, t)
+                while i < len(edges) and edges[i] < end:
+                    x = self._rk4(x, start, edges[i] - start)
+                    start = edges[i]
+                    i += 1
+                x = self._rk4(x, start, dt if start == t else end - start)
 
             # --- 샘플 시점인 이산 블록 상태 갱신: xd(k) → xd(k+1), 입력은 u(t_k) ---
             # 새 상태의 출력은 다음 샘플 시점에 나온다 (그 전까진 _held 유지)
@@ -236,6 +274,6 @@ class Simulator:
             yield step, t
 
 
-def run(diagram, t_end, dt=0.01):
+def run(diagram, t_end=None, dt=None):
     """편의 함수: Simulator(bd).run(...)"""
     return Simulator(diagram).run(t_end, dt)
