@@ -1,0 +1,81 @@
+"""Build an isolated PX4 v1.16.0 tree with an opt-in gz_x500 pitch experiment."""
+
+import argparse
+from pathlib import Path
+import subprocess
+
+HERE = Path(__file__).resolve().parent
+REV = "6ea3539157ca358c70a515878b77077af7d4611d"
+MODULE = Path("src/modules/mc_rate_control")
+HEADERS = ("ApeAdapter.hpp", "ApePitch.hpp", "GeneratedApe.hpp")
+
+
+def git(path, *args):
+    return subprocess.check_output(["git", "-C", str(path), *args], text=True).strip()
+
+
+def insert(text, anchor, code):
+    if text.count(anchor) != 1:
+        raise ValueError(f"Unexpected PX4 source near {anchor!r}")
+    return text.replace(anchor, anchor + "\n#ifdef LOOPSYM_APE_SITL\n" + code + "\n#endif")
+
+
+def overlay(tree):
+    """Only applied to a new checkout. Validate anchors before writing."""
+    folder = tree / MODULE
+    cmake = folder / "CMakeLists.txt"
+    header = folder / "MulticopterRateControl.hpp"
+    source = folder / "MulticopterRateControl.cpp"
+    c = cmake.read_text()
+    if "MODULE modules__mc_rate_control" not in c or "LOOPSYM_APE_SITL" in c:
+        raise ValueError("Expected an unmodified mc_rate_control module")
+    c += """
+if(PX4_CONFIG STREQUAL "px4_sitl_default")
+    target_compile_definitions(modules__mc_rate_control PRIVATE LOOPSYM_APE_SITL)
+endif()
+"""
+    h = insert(header.read_text(), "#include <uORB/Subscription.hpp>", '#include "ApeAdapter.hpp"')
+    h = insert(h, "private:", "\tloopsym::ApeAdapter _loopsym{};")
+    s = insert(source.read_text(), "\t_controller_status_pub.advertise();", "\t_loopsym.init(vtol);")
+    s = insert(s, "\t\t\t\t_rate_control.update(rates, _rates_setpoint, angular_accel, dt, _maybe_landed || _landed);",
+               """\t\t\ttorque_setpoint(1) = _loopsym.update(torque_setpoint(1), rates, angular_accel(1), now,
+\t\t\t\t_vehicle_control_mode.flag_armed && _vehicle_control_mode.flag_control_attitude_enabled
+\t\t\t\t&& !_landed && !_maybe_landed && !_param_mc_bat_scale_en.get()
+\t\t\t\t&& _vehicle_status.vehicle_type == vehicle_status_s::VEHICLE_TYPE_ROTARY_WING);""")
+    for name in HEADERS:
+        with (folder / name).open("x", encoding="utf-8", newline="\n") as f:
+            f.write((HERE / name).read_text(encoding="utf-8"))
+    for path, value in ((cmake, c), (header, h), (source, s)):
+        path.write_text(value, encoding="utf-8", newline="\n")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source", type=Path, help="Local PX4-Autopilot repository with the v1.16.0 commit")
+    parser.add_argument("destination", type=Path, help="New directory on the Ubuntu filesystem")
+    args = parser.parse_args()
+    src, dst = args.source.resolve(), args.destination.resolve()
+    if dst.exists() or src in dst.parents:
+        parser.error("Choose a new directory outside the existing PX4 checkout.")
+    if git(src, "cat-file", "-t", REV) != "commit":
+        parser.error("Missing PX4 v1.16.0 commit")
+    # Borrow local objects, leaving the source tree, its index and remotes intact.
+    subprocess.run(["git", "clone", "--shared", "--no-checkout", str(src), str(dst)], check=True)
+    git(dst, "checkout", "--detach", REV)
+    # Use cached modules for an offline lab if the pinned revision is available.
+    for entry in git(dst, "config", "-f", ".gitmodules", "--get-regexp", r"^submodule\..*\.path$").splitlines():
+        _, rel = entry.split(None, 1)
+        local = src / rel
+        if (local / ".git").exists():
+            commit = git(dst, "rev-parse", f"HEAD:{rel}")
+            if subprocess.run(["git", "-C", str(local), "cat-file", "-e", commit],
+                              stderr=subprocess.DEVNULL).returncode == 0:
+                git(dst, "submodule", "init", "--", rel)
+                git(dst, "clone", "--shared", "--no-checkout", str(local), str(dst / rel))
+                git(dst / rel, "checkout", "--detach", commit)
+    overlay(dst)
+    print(f"Prepared {dst} at {REV}. Keep the source checkout available.")
+
+
+if __name__ == "__main__":
+    main()

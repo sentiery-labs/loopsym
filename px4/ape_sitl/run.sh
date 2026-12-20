@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+set -euo pipefail
+here=$(cd -- "$(dirname -- "$0")" && pwd)
+src=${1:-"$HOME/PX4-Autopilot"}
+dst=${2:-"$HOME/loopsym-px4-116"}
+mode=${3:-smoke}
+case "$mode" in
+    smoke|off|shadow|pitch) ;;
+    *) echo 'Choose smoke, off, shadow or pitch.' >&2; exit 2 ;;
+esac
+
+uname -sm
+grep '^PRETTY_NAME=' /etc/os-release
+df -h "$HOME"
+for tool in git python3 g++ make cmake ninja gz; do
+    command -v "$tool" || { echo "Missing $tool" >&2; exit 2; }
+done
+gz sim --versions
+git -C "$src" rev-parse --verify '6ea3539157ca358c70a515878b77077af7d4611d^{commit}'
+if [[ ! -e "$dst" ]]; then
+    python3 "$here/prepare.py" "$src" "$dst"
+fi
+cd -- "$dst"
+[[ $(git rev-parse HEAD) == 6ea3539157ca358c70a515878b77077af7d4611d ]] || exit 2
+module=src/modules/mc_rate_control
+grep -q 'LOOPSYM_APE_SITL' "$module/CMakeLists.txt"
+grep -q '_loopsym.update' "$module/MulticopterRateControl.cpp"
+for file in ApePitch.hpp ApeAdapter.hpp GeneratedApe.hpp; do
+    cmp "$here/$file" "$module/$file"
+done
+mkdir -p build
+g++ -std=c++14 -Wall -Wextra -Werror "$here/test_pitch.cpp" -o build/loopsym-test-pitch
+./build/loopsym-test-pitch
+export HEADLESS=1
+export GZ_PARTITION="loopsym-ape-$$"
+export PX4_SIM_MODEL=gz_x500
+export CMAKE_BUILD_PARALLEL_LEVEL=2
+make -j2 px4_sitl_default
+if [[ "$mode" == smoke ]]; then
+    export LOOPSYM_APE_MODE=shadow
+    python3 "$here/smoke.py"
+else
+    export LOOPSYM_APE_MODE="$mode"
+    exec make -j2 px4_sitl gz_x500
+fi

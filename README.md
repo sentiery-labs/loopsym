@@ -14,6 +14,8 @@ License: Apache-2.0 · Copyright 2026 Sentiery ·
 
 ## 멀티콥터 제어기 연구 예제
 
+[Ubuntu에서 APE-DSC 연구 이어가기](research/ape/README.md)에서 기준 모델 4개, C++ 재생성, PX4 라이브러리 비교 및 Gazebo SITL 실행 절차를 확인할 수 있다.
+
 현재 소스 트리에서 `python -m loopsym --example pitch`로 블록 편집기를 연다.
 `python -m loopsym.pitch`는 PD와 PID를 세 조건에서 비교해 모델, CSV, PNG 및 SVG를 저장한다.
 그래프 생성에는 Matplotlib이 필요하다. [게인 변경과 실험 재현 방법](docs/pitch_study.md)을 참고한다.

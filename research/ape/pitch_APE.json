@@ -1,0 +1,1762 @@
+{
+ "schema_version": 1,
+ "simulation": {
+  "t_end": 12.0,
+  "dt": 0.001,
+  "solver": "rk4"
+ },
+ "blocks": [
+  {
+   "id": 0,
+   "type": "Constant",
+   "name": "Drift",
+   "n_in": 0,
+   "n_out": 1,
+   "params": {
+    "value": 0.0
+   },
+   "x": 55,
+   "y": 50
+  },
+  {
+   "id": 1,
+   "type": "Subsystem",
+   "name": "Disturbance",
+   "n_in": 0,
+   "n_out": 1,
+   "params": {},
+   "x": 285,
+   "y": 40,
+   "inner": {
+    "blocks": [
+     {
+      "id": 0,
+      "type": "Step",
+      "name": "First change",
+      "n_in": 0,
+      "n_out": 1,
+      "params": {
+       "t_on": 3.0,
+       "height": 1.0
+      },
+      "x": 65,
+      "y": 65
+     },
+     {
+      "id": 1,
+      "type": "Step",
+      "name": "Second change",
+      "n_in": 0,
+      "n_out": 1,
+      "params": {
+       "t_on": 8.0,
+       "height": 1.0
+      },
+      "x": 65,
+      "y": 210
+     },
+     {
+      "id": 2,
+      "type": "PyFunction",
+      "name": "Eqs 34, 35",
+      "n_in": 2,
+      "n_out": 1,
+      "params": {
+       "expr": "def profile(t, a, b):\n    return (a-b)*(3 + 2*cos(2*pi*t/3)) + b*(7 + 5*cos(3*pi*t/4))",
+       "n_in": 2,
+       "n_out": 1
+      },
+      "x": 245,
+      "y": 130
+     },
+     {
+      "id": 3,
+      "type": "Outport",
+      "name": "xi",
+      "n_in": 1,
+      "n_out": 0,
+      "params": {
+       "index": 0
+      },
+      "x": 500,
+      "y": 145
+     }
+    ],
+    "wires": [
+     {
+      "src": [
+       0,
+       0
+      ],
+      "dst": [
+       2,
+       0
+      ]
+     },
+     {
+      "src": [
+       1,
+       0
+      ],
+      "dst": [
+       2,
+       1
+      ]
+     },
+     {
+      "src": [
+       2,
+       0
+      ],
+      "dst": [
+       3,
+       0
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": 2,
+   "type": "Subsystem",
+   "name": "Controller",
+   "n_in": 5,
+   "n_out": 3,
+   "params": {
+    "Kp": 6.0,
+    "Ki": 0.0001,
+    "Kd": 0.18,
+    "Lambda": 3.2
+   },
+   "x": 275,
+   "y": 205,
+   "inner": {
+    "blocks": [
+     {
+      "id": 0,
+      "type": "Inport",
+      "name": "angle",
+      "n_in": 0,
+      "n_out": 1,
+      "params": {
+       "index": 0
+      },
+      "x": 35,
+      "y": 50
+     },
+     {
+      "id": 1,
+      "type": "Inport",
+      "name": "rate",
+      "n_in": 0,
+      "n_out": 1,
+      "params": {
+       "index": 1
+      },
+      "x": 35,
+      "y": 135
+     },
+     {
+      "id": 2,
+      "type": "Inport",
+      "name": "xi_hat",
+      "n_in": 0,
+      "n_out": 1,
+      "params": {
+       "index": 2
+      },
+      "x": 35,
+      "y": 220
+     },
+     {
+      "id": 3,
+      "type": "Inport",
+      "name": "d_xi_hat",
+      "n_in": 0,
+      "n_out": 1,
+      "params": {
+       "index": 3
+      },
+      "x": 35,
+      "y": 305
+     },
+     {
+      "id": 4,
+      "type": "Inport",
+      "name": "accel",
+      "n_in": 0,
+      "n_out": 1,
+      "params": {
+       "index": 4
+      },
+      "x": 35,
+      "y": 390
+     },
+     {
+      "id": 5,
+      "type": "Integrator",
+      "name": "Virtual input v",
+      "n_in": 1,
+      "n_out": 1,
+      "params": {
+       "x0": 0.0
+      },
+      "x": 1010,
+      "y": 335
+     },
+     {
+      "id": 6,
+      "type": "Gain",
+      "name": "Error",
+      "n_in": 1,
+      "n_out": 1,
+      "params": {
+       "k": -1.0
+      },
+      "x": 165,
+      "y": 40
+     },
+     {
+      "id": 7,
+      "type": "Integrator",
+      "name": "Error integral",
+      "n_in": 1,
+      "n_out": 1,
+      "params": {
+       "x0": 0.0
+      },
+      "x": 315,
+      "y": 40
+     },
+     {
+      "id": 8,
+      "type": "Constant",
+      "name": "Kp",
+      "n_in": 0,
+      "n_out": 1,
+      "params": {
+       "value": "$Kp"
+      },
+      "x": 310,
+      "y": 190
+     },
+     {
+      "id": 9,
+      "type": "Constant",
+      "name": "Ki",
+      "n_in": 0,
+      "n_out": 1,
+      "params": {
+       "value": "$Ki"
+      },
+      "x": 310,
+      "y": 282
+     },
+     {
+      "id": 10,
+      "type": "Constant",
+      "name": "Kd",
+      "n_in": 0,
+      "n_out": 1,
+      "params": {
+       "value": "$Kd"
+      },
+      "x": 310,
+      "y": 374
+     },
+     {
+      "id": 11,
+      "type": "Constant",
+      "name": "Lambda",
+      "n_in": 0,
+      "n_out": 1,
+      "params": {
+       "value": "$Lambda"
+      },
+      "x": 310,
+      "y": 466
+     },
+     {
+      "id": 12,
+      "type": "PyFunction",
+      "name": "PID sliding surface",
+      "n_in": 8,
+      "n_out": 2,
+      "params": {
+       "expr": "def manifold(e, ie, q, acc, kp, ki, kd, lam):\n    s = kp*e + ki*ie - kd*q\n    sigma = -kp*q + ki*e - kd*acc + lam*s\n    return s, sigma",
+       "n_in": 8,
+       "n_out": 2
+      },
+      "x": 475,
+      "y": 45
+     },
+     {
+      "id": 13,
+      "type": "Subsystem",
+      "name": "Super-Twisting",
+      "n_in": 1,
+      "n_out": 1,
+      "params": {
+       "k1": 60.0,
+       "k2": 5.0
+      },
+      "x": 760,
+      "y": 125,
+      "inner": {
+       "blocks": [
+        {
+         "id": 0,
+         "type": "Inport",
+         "name": "sigma",
+         "n_in": 0,
+         "n_out": 1,
+         "params": {
+          "index": 0
+         },
+         "x": 35,
+         "y": 138
+        },
+        {
+         "id": 1,
+         "type": "PyFunction",
+         "name": "Switching",
+         "n_in": 1,
+         "n_out": 2,
+         "params": {
+          "expr": "def switching(sigma):\n    sign = (sigma > 0) - (sigma < 0)\n    root = sqrt(abs(sigma))*sign\n    return root, sign",
+          "n_in": 1,
+          "n_out": 2
+         },
+         "x": 175,
+         "y": 125
+        },
+        {
+         "id": 2,
+         "type": "Gain",
+         "name": "Root gain",
+         "n_in": 1,
+         "n_out": 1,
+         "params": {
+          "k": "$k1"
+         },
+         "x": 535,
+         "y": 65
+        },
+        {
+         "id": 3,
+         "type": "Integrator",
+         "name": "Sign integral",
+         "n_in": 1,
+         "n_out": 1,
+         "params": {
+          "x0": 0.0
+         },
+         "x": 410,
+         "y": 210
+        },
+        {
+         "id": 4,
+         "type": "Gain",
+         "name": "Integral gain",
+         "n_in": 1,
+         "n_out": 1,
+         "params": {
+          "k": "$k2"
+         },
+         "x": 535,
+         "y": 210
+        },
+        {
+         "id": 5,
+         "type": "Sum",
+         "name": "STA",
+         "n_in": 2,
+         "n_out": 1,
+         "params": {
+          "signs": "++"
+         },
+         "x": 710,
+         "y": 140
+        },
+        {
+         "id": 6,
+         "type": "Outport",
+         "name": "STA",
+         "n_in": 1,
+         "n_out": 0,
+         "params": {
+          "index": 0
+         },
+         "x": 840,
+         "y": 150
+        }
+       ],
+       "wires": [
+        {
+         "src": [
+          0,
+          0
+         ],
+         "dst": [
+          1,
+          0
+         ]
+        },
+        {
+         "src": [
+          1,
+          0
+         ],
+         "dst": [
+          2,
+          0
+         ]
+        },
+        {
+         "src": [
+          1,
+          1
+         ],
+         "dst": [
+          3,
+          0
+         ]
+        },
+        {
+         "src": [
+          3,
+          0
+         ],
+         "dst": [
+          4,
+          0
+         ]
+        },
+        {
+         "src": [
+          2,
+          0
+         ],
+         "dst": [
+          5,
+          0
+         ]
+        },
+        {
+         "src": [
+          4,
+          0
+         ],
+         "dst": [
+          5,
+          1
+         ]
+        },
+        {
+         "src": [
+          5,
+          0
+         ],
+         "dst": [
+          6,
+          0
+         ]
+        }
+       ]
+      }
+     },
+     {
+      "id": 14,
+      "type": "PyFunction",
+      "name": "Dynamic law",
+      "n_in": 10,
+      "n_out": 1,
+      "params": {
+       "expr": "def dynamic(e, q, v, xi, dxi, sta, kp, ki, kd, lam):\n    a = -(kp + kd*lam)*(v + xi)\n    b = -(ki + kp*lam)*q + lam*ki*e\n    return -dxi + (a + b + sta)/kd",
+       "n_in": 10,
+       "n_out": 1
+      },
+      "x": 725,
+      "y": 275
+     },
+     {
+      "id": 15,
+      "type": "Outport",
+      "name": "v",
+      "n_in": 1,
+      "n_out": 0,
+      "params": {
+       "index": 0
+      },
+      "x": 1180,
+      "y": 140
+     },
+     {
+      "id": 16,
+      "type": "Outport",
+      "name": "s",
+      "n_in": 1,
+      "n_out": 0,
+      "params": {
+       "index": 1
+      },
+      "x": 1180,
+      "y": 250
+     },
+     {
+      "id": 17,
+      "type": "Outport",
+      "name": "sigma",
+      "n_in": 1,
+      "n_out": 0,
+      "params": {
+       "index": 2
+      },
+      "x": 1180,
+      "y": 360
+     }
+    ],
+    "wires": [
+     {
+      "src": [
+       0,
+       0
+      ],
+      "dst": [
+       6,
+       0
+      ]
+     },
+     {
+      "src": [
+       6,
+       0
+      ],
+      "dst": [
+       7,
+       0
+      ]
+     },
+     {
+      "src": [
+       6,
+       0
+      ],
+      "dst": [
+       12,
+       0
+      ]
+     },
+     {
+      "src": [
+       7,
+       0
+      ],
+      "dst": [
+       12,
+       1
+      ]
+     },
+     {
+      "src": [
+       1,
+       0
+      ],
+      "dst": [
+       12,
+       2
+      ]
+     },
+     {
+      "src": [
+       4,
+       0
+      ],
+      "dst": [
+       12,
+       3
+      ]
+     },
+     {
+      "src": [
+       8,
+       0
+      ],
+      "dst": [
+       12,
+       4
+      ]
+     },
+     {
+      "src": [
+       9,
+       0
+      ],
+      "dst": [
+       12,
+       5
+      ]
+     },
+     {
+      "src": [
+       10,
+       0
+      ],
+      "dst": [
+       12,
+       6
+      ]
+     },
+     {
+      "src": [
+       11,
+       0
+      ],
+      "dst": [
+       12,
+       7
+      ]
+     },
+     {
+      "src": [
+       12,
+       1
+      ],
+      "dst": [
+       13,
+       0
+      ]
+     },
+     {
+      "src": [
+       6,
+       0
+      ],
+      "dst": [
+       14,
+       0
+      ]
+     },
+     {
+      "src": [
+       1,
+       0
+      ],
+      "dst": [
+       14,
+       1
+      ]
+     },
+     {
+      "src": [
+       5,
+       0
+      ],
+      "dst": [
+       14,
+       2
+      ]
+     },
+     {
+      "src": [
+       2,
+       0
+      ],
+      "dst": [
+       14,
+       3
+      ]
+     },
+     {
+      "src": [
+       3,
+       0
+      ],
+      "dst": [
+       14,
+       4
+      ]
+     },
+     {
+      "src": [
+       13,
+       0
+      ],
+      "dst": [
+       14,
+       5
+      ]
+     },
+     {
+      "src": [
+       8,
+       0
+      ],
+      "dst": [
+       14,
+       6
+      ]
+     },
+     {
+      "src": [
+       9,
+       0
+      ],
+      "dst": [
+       14,
+       7
+      ]
+     },
+     {
+      "src": [
+       10,
+       0
+      ],
+      "dst": [
+       14,
+       8
+      ]
+     },
+     {
+      "src": [
+       11,
+       0
+      ],
+      "dst": [
+       14,
+       9
+      ]
+     },
+     {
+      "src": [
+       14,
+       0
+      ],
+      "dst": [
+       5,
+       0
+      ]
+     },
+     {
+      "src": [
+       5,
+       0
+      ],
+      "dst": [
+       15,
+       0
+      ]
+     },
+     {
+      "src": [
+       12,
+       0
+      ],
+      "dst": [
+       16,
+       0
+      ]
+     },
+     {
+      "src": [
+       12,
+       1
+      ],
+      "dst": [
+       17,
+       0
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": 3,
+   "type": "Subsystem",
+   "name": "Dynamics",
+   "n_in": 3,
+   "n_out": 5,
+   "params": {
+    "h": 19.327731092436974,
+    "theta0_rad": 0.17453292519943295
+   },
+   "x": 580,
+   "y": 185,
+   "inner": {
+    "blocks": [
+     {
+      "id": 0,
+      "type": "Inport",
+      "name": "v",
+      "n_in": 0,
+      "n_out": 1,
+      "params": {
+       "index": 0
+      },
+      "x": 35,
+      "y": 50
+     },
+     {
+      "id": 1,
+      "type": "Inport",
+      "name": "drift",
+      "n_in": 0,
+      "n_out": 1,
+      "params": {
+       "index": 1
+      },
+      "x": 35,
+      "y": 170
+     },
+     {
+      "id": 2,
+      "type": "Inport",
+      "name": "xi",
+      "n_in": 0,
+      "n_out": 1,
+      "params": {
+       "index": 2
+      },
+      "x": 35,
+      "y": 290
+     },
+     {
+      "id": 3,
+      "type": "Constant",
+      "name": "Input coefficient",
+      "n_in": 0,
+      "n_out": 1,
+      "params": {
+       "value": "$h"
+      },
+      "x": 185,
+      "y": 195
+     },
+     {
+      "id": 4,
+      "type": "PyFunction",
+      "name": "Physical input",
+      "n_in": 3,
+      "n_out": 1,
+      "params": {
+       "expr": "def invert(v, g, h):\n    return (v-g)/h",
+       "n_in": 3,
+       "n_out": 1
+      },
+      "x": 320,
+      "y": 55
+     },
+     {
+      "id": 5,
+      "type": "PyFunction",
+      "name": "Nominal accel",
+      "n_in": 3,
+      "n_out": 1,
+      "params": {
+       "expr": "def model(g, h, u):\n    return g+h*u",
+       "n_in": 3,
+       "n_out": 1
+      },
+      "x": 570,
+      "y": 125
+     },
+     {
+      "id": 6,
+      "type": "Sum",
+      "name": "Acceleration",
+      "n_in": 2,
+      "n_out": 1,
+      "params": {
+       "signs": "++"
+      },
+      "x": 635,
+      "y": 275
+     },
+     {
+      "id": 7,
+      "type": "Integrator",
+      "name": "Rate",
+      "n_in": 1,
+      "n_out": 1,
+      "params": {
+       "x0": 0.0
+      },
+      "x": 790,
+      "y": 275
+     },
+     {
+      "id": 8,
+      "type": "Integrator",
+      "name": "Angle",
+      "n_in": 1,
+      "n_out": 1,
+      "params": {
+       "x0": "$theta0_rad"
+      },
+      "x": 915,
+      "y": 275
+     },
+     {
+      "id": 9,
+      "type": "Outport",
+      "name": "angle",
+      "n_in": 1,
+      "n_out": 0,
+      "params": {
+       "index": 0
+      },
+      "x": 1075,
+      "y": 45
+     },
+     {
+      "id": 10,
+      "type": "Outport",
+      "name": "rate",
+      "n_in": 1,
+      "n_out": 0,
+      "params": {
+       "index": 1
+      },
+      "x": 1075,
+      "y": 140
+     },
+     {
+      "id": 11,
+      "type": "Outport",
+      "name": "accel",
+      "n_in": 1,
+      "n_out": 0,
+      "params": {
+       "index": 2
+      },
+      "x": 1075,
+      "y": 235
+     },
+     {
+      "id": 12,
+      "type": "Outport",
+      "name": "g+hU",
+      "n_in": 1,
+      "n_out": 0,
+      "params": {
+       "index": 3
+      },
+      "x": 1075,
+      "y": 330
+     },
+     {
+      "id": 13,
+      "type": "Outport",
+      "name": "U",
+      "n_in": 1,
+      "n_out": 0,
+      "params": {
+       "index": 4
+      },
+      "x": 1075,
+      "y": 425
+     }
+    ],
+    "wires": [
+     {
+      "src": [
+       0,
+       0
+      ],
+      "dst": [
+       4,
+       0
+      ]
+     },
+     {
+      "src": [
+       1,
+       0
+      ],
+      "dst": [
+       4,
+       1
+      ]
+     },
+     {
+      "src": [
+       3,
+       0
+      ],
+      "dst": [
+       4,
+       2
+      ]
+     },
+     {
+      "src": [
+       1,
+       0
+      ],
+      "dst": [
+       5,
+       0
+      ]
+     },
+     {
+      "src": [
+       3,
+       0
+      ],
+      "dst": [
+       5,
+       1
+      ]
+     },
+     {
+      "src": [
+       4,
+       0
+      ],
+      "dst": [
+       5,
+       2
+      ]
+     },
+     {
+      "src": [
+       5,
+       0
+      ],
+      "dst": [
+       6,
+       0
+      ]
+     },
+     {
+      "src": [
+       2,
+       0
+      ],
+      "dst": [
+       6,
+       1
+      ]
+     },
+     {
+      "src": [
+       6,
+       0
+      ],
+      "dst": [
+       7,
+       0
+      ]
+     },
+     {
+      "src": [
+       7,
+       0
+      ],
+      "dst": [
+       8,
+       0
+      ]
+     },
+     {
+      "src": [
+       8,
+       0
+      ],
+      "dst": [
+       9,
+       0
+      ]
+     },
+     {
+      "src": [
+       7,
+       0
+      ],
+      "dst": [
+       10,
+       0
+      ]
+     },
+     {
+      "src": [
+       6,
+       0
+      ],
+      "dst": [
+       11,
+       0
+      ]
+     },
+     {
+      "src": [
+       5,
+       0
+      ],
+      "dst": [
+       12,
+       0
+      ]
+     },
+     {
+      "src": [
+       4,
+       0
+      ],
+      "dst": [
+       13,
+       0
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": 4,
+   "type": "Subsystem",
+   "name": "APE",
+   "n_in": 2,
+   "n_out": 3,
+   "params": {
+    "alpha": 4000.0,
+    "beta": 100000.0
+   },
+   "x": 35,
+   "y": 245,
+   "inner": {
+    "blocks": [
+     {
+      "id": 0,
+      "type": "Inport",
+      "name": "rate",
+      "n_in": 0,
+      "n_out": 1,
+      "params": {
+       "index": 0
+      },
+      "x": 35,
+      "y": 75
+     },
+     {
+      "id": 1,
+      "type": "Inport",
+      "name": "g+hU",
+      "n_in": 0,
+      "n_out": 1,
+      "params": {
+       "index": 1
+      },
+      "x": 35,
+      "y": 400
+     },
+     {
+      "id": 2,
+      "type": "Integrator",
+      "name": "Rate estimate",
+      "n_in": 1,
+      "n_out": 1,
+      "params": {
+       "x0": 0.0
+      },
+      "x": 760,
+      "y": 380
+     },
+     {
+      "id": 3,
+      "type": "Sum",
+      "name": "Innovation",
+      "n_in": 2,
+      "n_out": 1,
+      "params": {
+       "signs": "+-"
+      },
+      "x": 180,
+      "y": 65
+     },
+     {
+      "id": 4,
+      "type": "Gain",
+      "name": "Estimator gain",
+      "n_in": 1,
+      "n_out": 1,
+      "params": {
+       "k": "$alpha"
+      },
+      "x": 330,
+      "y": 60
+     },
+     {
+      "id": 5,
+      "type": "Integrator",
+      "name": "Xi estimate",
+      "n_in": 1,
+      "n_out": 1,
+      "params": {
+       "x0": 0.0
+      },
+      "x": 530,
+      "y": 60
+     },
+     {
+      "id": 6,
+      "type": "PyFunction",
+      "name": "Square",
+      "n_in": 1,
+      "n_out": 1,
+      "params": {
+       "expr": "u0*u0",
+       "n_in": 1,
+       "n_out": 1
+      },
+      "x": 285,
+      "y": 200
+     },
+     {
+      "id": 7,
+      "type": "Gain",
+      "name": "Adaptation",
+      "n_in": 1,
+      "n_out": 1,
+      "params": {
+       "k": "$beta"
+      },
+      "x": 460,
+      "y": 200
+     },
+     {
+      "id": 8,
+      "type": "Integrator",
+      "name": "Gamma",
+      "n_in": 1,
+      "n_out": 1,
+      "params": {
+       "x0": 0.0
+      },
+      "x": 605,
+      "y": 200
+     },
+     {
+      "id": 9,
+      "type": "PyFunction",
+      "name": "Correction",
+      "n_in": 2,
+      "n_out": 1,
+      "params": {
+       "expr": "u0*u1",
+       "n_in": 2,
+       "n_out": 1
+      },
+      "x": 410,
+      "y": 300
+     },
+     {
+      "id": 10,
+      "type": "Sum",
+      "name": "Rate model",
+      "n_in": 3,
+      "n_out": 1,
+      "params": {
+       "signs": "+++"
+      },
+      "x": 630,
+      "y": 370
+     },
+     {
+      "id": 11,
+      "type": "Outport",
+      "name": "xi_hat",
+      "n_in": 1,
+      "n_out": 0,
+      "params": {
+       "index": 0
+      },
+      "x": 920,
+      "y": 60
+     },
+     {
+      "id": 12,
+      "type": "Outport",
+      "name": "d_xi_hat",
+      "n_in": 1,
+      "n_out": 0,
+      "params": {
+       "index": 1
+      },
+      "x": 920,
+      "y": 145
+     },
+     {
+      "id": 13,
+      "type": "Outport",
+      "name": "Gamma",
+      "n_in": 1,
+      "n_out": 0,
+      "params": {
+       "index": 2
+      },
+      "x": 920,
+      "y": 230
+     }
+    ],
+    "wires": [
+     {
+      "src": [
+       0,
+       0
+      ],
+      "dst": [
+       3,
+       0
+      ]
+     },
+     {
+      "src": [
+       2,
+       0
+      ],
+      "dst": [
+       3,
+       1
+      ]
+     },
+     {
+      "src": [
+       3,
+       0
+      ],
+      "dst": [
+       4,
+       0
+      ]
+     },
+     {
+      "src": [
+       4,
+       0
+      ],
+      "dst": [
+       5,
+       0
+      ]
+     },
+     {
+      "src": [
+       3,
+       0
+      ],
+      "dst": [
+       6,
+       0
+      ]
+     },
+     {
+      "src": [
+       6,
+       0
+      ],
+      "dst": [
+       7,
+       0
+      ]
+     },
+     {
+      "src": [
+       7,
+       0
+      ],
+      "dst": [
+       8,
+       0
+      ]
+     },
+     {
+      "src": [
+       3,
+       0
+      ],
+      "dst": [
+       9,
+       0
+      ]
+     },
+     {
+      "src": [
+       8,
+       0
+      ],
+      "dst": [
+       9,
+       1
+      ]
+     },
+     {
+      "src": [
+       1,
+       0
+      ],
+      "dst": [
+       10,
+       0
+      ]
+     },
+     {
+      "src": [
+       5,
+       0
+      ],
+      "dst": [
+       10,
+       1
+      ]
+     },
+     {
+      "src": [
+       9,
+       0
+      ],
+      "dst": [
+       10,
+       2
+      ]
+     },
+     {
+      "src": [
+       10,
+       0
+      ],
+      "dst": [
+       2,
+       0
+      ]
+     },
+     {
+      "src": [
+       5,
+       0
+      ],
+      "dst": [
+       11,
+       0
+      ]
+     },
+     {
+      "src": [
+       4,
+       0
+      ],
+      "dst": [
+       12,
+       0
+      ]
+     },
+     {
+      "src": [
+       8,
+       0
+      ],
+      "dst": [
+       13,
+       0
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": 5,
+   "type": "Gain",
+   "name": "Degrees",
+   "n_in": 1,
+   "n_out": 1,
+   "params": {
+    "k": 57.29577951308232
+   },
+   "x": 820,
+   "y": 90
+  },
+  {
+   "id": 6,
+   "type": "Scope",
+   "name": "Pitch",
+   "n_in": 1,
+   "n_out": 0,
+   "params": {
+    "n_in": 1,
+    "labels": [
+     "angle_deg"
+    ]
+   },
+   "x": 1000,
+   "y": 85
+  },
+  {
+   "id": 7,
+   "type": "Scope",
+   "name": "Estimate",
+   "n_in": 2,
+   "n_out": 0,
+   "params": {
+    "n_in": 2,
+    "labels": [
+     "xi_rad_s2",
+     "estimate_rad_s2"
+    ]
+   },
+   "x": 70,
+   "y": 445
+  },
+  {
+   "id": 8,
+   "type": "Scope",
+   "name": "Adaptation",
+   "n_in": 1,
+   "n_out": 0,
+   "params": {
+    "n_in": 1,
+    "labels": [
+     "gamma"
+    ]
+   },
+   "x": 260,
+   "y": 450
+  },
+  {
+   "id": 9,
+   "type": "Scope",
+   "name": "Surface",
+   "n_in": 2,
+   "n_out": 0,
+   "params": {
+    "n_in": 2,
+    "labels": [
+     "s",
+     "sigma"
+    ]
+   },
+   "x": 455,
+   "y": 440
+  },
+  {
+   "id": 10,
+   "type": "Scope",
+   "name": "Input",
+   "n_in": 1,
+   "n_out": 0,
+   "params": {
+    "n_in": 1,
+    "labels": [
+     "U_N"
+    ]
+   },
+   "x": 690,
+   "y": 445
+  },
+  {
+   "id": 11,
+   "type": "Scope",
+   "name": "Rate",
+   "n_in": 1,
+   "n_out": 0,
+   "params": {
+    "n_in": 1,
+    "labels": [
+     "rate_rad_s"
+    ]
+   },
+   "x": 1000,
+   "y": 265
+  }
+ ],
+ "wires": [
+  {
+   "src": [
+    2,
+    0
+   ],
+   "dst": [
+    3,
+    0
+   ]
+  },
+  {
+   "src": [
+    0,
+    0
+   ],
+   "dst": [
+    3,
+    1
+   ]
+  },
+  {
+   "src": [
+    1,
+    0
+   ],
+   "dst": [
+    3,
+    2
+   ]
+  },
+  {
+   "src": [
+    3,
+    1
+   ],
+   "dst": [
+    4,
+    0
+   ]
+  },
+  {
+   "src": [
+    3,
+    3
+   ],
+   "dst": [
+    4,
+    1
+   ]
+  },
+  {
+   "src": [
+    3,
+    0
+   ],
+   "dst": [
+    2,
+    0
+   ]
+  },
+  {
+   "src": [
+    3,
+    1
+   ],
+   "dst": [
+    2,
+    1
+   ]
+  },
+  {
+   "src": [
+    4,
+    0
+   ],
+   "dst": [
+    2,
+    2
+   ]
+  },
+  {
+   "src": [
+    4,
+    1
+   ],
+   "dst": [
+    2,
+    3
+   ]
+  },
+  {
+   "src": [
+    3,
+    2
+   ],
+   "dst": [
+    2,
+    4
+   ]
+  },
+  {
+   "src": [
+    3,
+    0
+   ],
+   "dst": [
+    5,
+    0
+   ]
+  },
+  {
+   "src": [
+    5,
+    0
+   ],
+   "dst": [
+    6,
+    0
+   ]
+  },
+  {
+   "src": [
+    1,
+    0
+   ],
+   "dst": [
+    7,
+    0
+   ]
+  },
+  {
+   "src": [
+    4,
+    0
+   ],
+   "dst": [
+    7,
+    1
+   ]
+  },
+  {
+   "src": [
+    4,
+    2
+   ],
+   "dst": [
+    8,
+    0
+   ]
+  },
+  {
+   "src": [
+    2,
+    1
+   ],
+   "dst": [
+    9,
+    0
+   ]
+  },
+  {
+   "src": [
+    2,
+    2
+   ],
+   "dst": [
+    9,
+    1
+   ]
+  },
+  {
+   "src": [
+    3,
+    4
+   ],
+   "dst": [
+    10,
+    0
+   ]
+  },
+  {
+   "src": [
+    3,
+    1
+   ],
+   "dst": [
+    11,
+    0
+   ]
+  }
+ ]
+}
