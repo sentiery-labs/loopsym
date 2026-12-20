@@ -41,6 +41,29 @@ def test_hover_peak_and_state_resets():
     assert metrics(f, "full", (0, 10_000_000))["motor_sat_pct"] == pytest.approx(.04)
 
 
+def test_landing_peak_timing_and_missing_debug_sample():
+    np = pytest.importorskip("numpy")
+    pytest.importorskip("pyulog")
+    from tools.analyze_ape_sitl import landing_peak
+
+    t = np.arange(0, 24000, 4000, dtype=np.uint64)
+    torque = np.array([.8, .01, .02, -.37, .08, .03])
+    status = np.array([0, 0, 0, 0, 1, 1])
+    f = dict(tt=t, torque=torque, rt=t, acc=np.arange(len(t)), dt_=t, pid=torque,
+             running=np.array([1, 1, 0, 0, 0, 0]), flying=1 - status,
+             detected=dict(timestamp=t, ground_contact=np.array([0, 0, 1, 1, 1, 1]),
+                           maybe_landed=status, landed=np.zeros(len(t))))
+    row = landing_peak(f, (4000, 24000))
+    assert row["peak_torque_signed"] == row["peak_pid"] == -.37
+    assert row["peak_flying"] == 1 and row["peak_ape_running"] == 0
+    assert row["since_active_ms"] == 8
+    assert row["ground_contact_after_peak_ms"] == -4
+    assert row["maybe_landed_after_peak_ms"] == 4
+    assert "landed_after_peak_ms" not in row
+    f["dt_"] = np.delete(t, 3)
+    assert "peak_pid" not in landing_peak(f, (4000, 24000))
+
+
 def test_hook_upgrade_accepts_only_legacy_overlay(tmp_path, monkeypatch):
     from px4.ape_sitl import prepare
 

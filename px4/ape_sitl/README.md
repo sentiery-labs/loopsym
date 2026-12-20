@@ -54,6 +54,8 @@ bash run.sh "$HOME/PX4-Autopilot" "$HOME/loopsym-px4-116" shadow
 
 ## X500 보정 실험
 
+[실제 Gazebo SITL 반복 결과](../../docs/ape_sitl_ubuntu.md#보정-후-반복-비행)에서 호버 진동과 PID 복귀 직후의 토크 변화량이 줄었다. 접지 시 토크 피크가 남아 있어 보정은 선택 사항으로 유지한다. `LOOPSYM_APE_TUNED`를 지정하지 않으면 기존 동작을 사용한다.
+
 저장소 루트에서 아래처럼 실행한다. 자동 비행은 `pymavlink`, 분석은 `numpy`, `pyulog`, `matplotlib`를 쓴다. PX4 통합 트리가 이미 있으면 같은 v1.16.0 오버레이인지 확인하고 Loopsym 헤더를 복사한다. `run.sh`는 세 헤더가 다르면 중단한다. 시뮬레이터는 한 번에 하나만 실행한다.
 
 ```bash
@@ -83,3 +85,5 @@ LOOPSYM_APE_TUNED=1 bash px4/ape_sitl/run.sh "$B" "$A" pitch fly
 `debug_array`의 11~20번 슬롯은 순서대로 γ, ξ, 복귀 사유, 관측기에 사용한 할당 명령 추정값, 명령 경과 시간(s), 관측기 이득, 지연 설정, 환산 계수, 고도 조건 설정, 보정 설정이다. 사유 0은 정상, 1은 비행 조건 해제, 2는 신호 누락·노후 또는 적분 초기화 요청, 3은 입력 범위 이탈, 4는 비유한 내부 상태, 5는 γ 초과, 6은 |ξ| 초과, 7은 고도 조건 미충족이다. 초기화 표본은 초기화 직전 γ와 ξ를 기록한다. 21번 슬롯은 피치 PID 적분 초기화 설정, 22번은 실제 초기화 요청이다. `off`와 `shadow`에서는 적분기를 변경하지 않는다.
 
 기존 통합 트리에서는 `--upgrade`가 v1.16.0의 이전 Loopsym 연결 코드와 정확히 일치하는 경우에만 `MulticopterRateControl.cpp`의 연결 부분을 갱신한다. 다른 수정이 있으면 새 통합 트리를 사용한다. PID는 출력 계산 뒤 적분항을 갱신하므로 APE 활성 표본에서 그 갱신을 지우면 다음 PID 복귀 때 미사용 적분이 한꺼번에 적용되는 현상을 줄일 수 있다.
+
+분석 결과의 `landing.png`는 각 비행의 착륙 구간 최대 절대 토크 시각을 0 ms로 맞춰 그린다. `metrics.csv`의 `since_active_ms`는 그 시각까지 마지막 APE 작동 표본에서 지난 시간이다. shadow에서는 후보 계산을 뜻한다. `ground_contact_after_peak_ms`와 `maybe_landed_after_peak_ms`는 피크에서 해당 감지 플래그가 켜진 시각까지의 차이로, 음수이면 감지 신호가 먼저다. 토크와 같은 시각의 디버그 표본이 없으면 피크 시점 PID와 APE 상태는 비워 둔다.

@@ -49,10 +49,12 @@ def load(path):
     if np.sum((ack["command"] == REPOSITION) & (ack["result"] == 0)) != 2:
         raise SystemExit(f"{path}: both repositions must be accepted")
     integ = topic(u, "rate_ctrl_status")
+    detected = next((x.data for x in u.data_list if x.name == "vehicle_land_detected" and x.multi_id == 0), None)
     motors = np.array([mot[f"control[{i}]"] for i in range(4)])
     start = min(t[0], mot["timestamp"][0], tq["timestamp"][0], u.start_timestamp)
     end = u.last_timestamp + 1
-    out = dict(t=t, theta=theta, err=goal - theta, goal=goal,
+    out = dict(t=t, theta=theta, err=goal - theta, goal=goal, detected=detected,
+               land_speed=u.initial_parameters.get("MPC_LAND_SPEED"), dropouts=len(u.dropouts),
                rt=av["timestamp"], rate=np.degrees(av["xyz[1]"]), acc=av["xyz_derivative[1]"],
                tt=tq["timestamp"], torque=tq["xyz[1]"], mt=mot["timestamp"], motors=motors,
                pt=lp["timestamp"], x=lp["x"],
@@ -89,6 +91,32 @@ def spectrum(t, u, w):
     return np.fft.rfftfreq(len(x), .004), amp
 
 
+def landing_peak(f, w):
+    """Time the largest absolute torque against APE activity and PX4 land detection."""
+    idx = np.flatnonzero(within(f["tt"], w))
+    peak = idx[np.abs(f["torque"][idx]).argmax()]
+    t = int(f["tt"][peak])
+    row = dict(land_speed_mps=f.get("land_speed"), peak_time_s=t * 1e-6,
+               peak_torque_signed=f["torque"][peak], peak_accel_rad_s2=np.interp(t, f["rt"], f["acc"]))
+    if f.get("detected") is not None:
+        ld = f["detected"]
+        for flag in ("ground_contact", "maybe_landed", "landed"):
+            times = ld["timestamp"][within(ld["timestamp"], w) & (ld[flag] != 0)]
+            if len(times):
+                row[f"{flag}_after_peak_ms"] = (int(times[0]) - t) / 1000.
+    if "dt_" in f:
+        # Only attribute a command to a matching rate-loop record. Do not
+        # carry a previous APE status across a missing debug sample.
+        i = np.searchsorted(f["dt_"], t)
+        if i < len(f["dt_"]) and f["dt_"][i] == t:
+            row.update(peak_ape_running=int(f["running"][i]), peak_flying=int(f["flying"][i]),
+                       peak_pid=f["pid"][i])
+            active = f["dt_"][within(f["dt_"], w) & (f["running"] > 0) & (f["dt_"] <= t)]
+            if len(active):
+                row["since_active_ms"] = (t - int(active[-1])) / 1000.
+    return row
+
+
 def metrics(f, name, w):
     m = within(f["t"], w)
     e = f["err"][m]
@@ -99,6 +127,10 @@ def metrics(f, name, w):
     tq = f["torque"][within(f["tt"], w)]
     row.update(torque_rms=np.sqrt(np.mean(tq ** 2)), torque_max=np.abs(tq).max())
     row["pid_integral_mean"] = f["integral"][within(f["it"], w)].mean()
+    if name == "landing":
+        row.update(landing_peak(f, w))
+    if name == "full":
+        row["ulog_dropouts"] = f.get("dropouts")
     if name == "hover":
         hz, amp = spectrum(f["tt"], f["torque"], w)
         peak = 1 + amp[1:].argmax()
@@ -192,6 +224,22 @@ def plot(flights, out):
         axis.grid(alpha=.3)
     for ext in ("png", "svg"):
         fig.savefig(out / f"hover.{ext}", dpi=140)
+    plt.close(fig)
+    fig, axes = plt.subplots(3, 1, figsize=(10, 8), sharex=True, constrained_layout=True)
+    for mode, f in flights.items():
+        peak = landing_peak(f, f["windows"]["landing"])["peak_time_s"]
+        for axis, t, value in zip(axes, ("tt", "rt", "t"), ("torque", "acc", "goal")):
+            ms = (f[t] * 1e-6 - peak) * 1000
+            m = np.abs(ms) <= 160
+            axis.plot(ms[m], f[value][m], label=mode, lw=1)
+    axes[0].legend(ncol=3, loc="lower center", bbox_to_anchor=(.5, 1))
+    for axis, label in zip(axes, ("Pitch torque", "Pitch acceleration (rad/s²)", "Pitch setpoint (deg)")):
+        axis.set_ylabel(label)
+        axis.axvline(0, color="k", lw=.6, ls=":")
+        axis.grid(alpha=.3)
+    axes[-1].set_xlabel("Time from each flight's largest absolute pitch torque during landing (ms)")
+    for ext in ("png", "svg"):
+        fig.savefig(out / f"landing.{ext}", dpi=140)
     plt.close(fig)
 
 
