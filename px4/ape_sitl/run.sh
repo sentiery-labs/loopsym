@@ -4,6 +4,7 @@ here=$(cd -- "$(dirname -- "$0")" && pwd)
 src=${1:-"$HOME/PX4-Autopilot"}
 dst=${2:-"$HOME/loopsym-px4-116"}
 mode=${3:-smoke}
+fly=${4:-}
 case "$mode" in
     smoke|off|shadow|pitch) ;;
     *) echo 'Choose smoke, off, shadow or pitch.' >&2; exit 2 ;;
@@ -43,5 +44,8 @@ if [[ "$mode" == smoke ]]; then
     python3 "$here/smoke.py"
 else
     export LOOPSYM_APE_MODE="$mode"
+    if [[ "$fly" == fly ]]; then
+        exec python3 "$here/flight.py"
+    fi
     exec make -j2 px4_sitl gz_x500
 fi

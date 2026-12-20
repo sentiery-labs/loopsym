@@ -16,6 +16,7 @@ examples/*_diagram.html
 /results/icaect-study.zip
 /results/motors*/
 /results/ape-cpp*/
+/results/ape-sitl*/
 
 # Pyodide (tools/vendor_pyodide.py 로 설치 — 커밋 금지)
 loopsym/pyodide/

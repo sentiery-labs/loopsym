@@ -36,7 +36,7 @@ bash "$HOME/PX4-Autopilot/Tools/setup/ubuntu.sh" --no-nuttx
 | `shadow` | 비행 조건에서 APE-DSC 후보를 계산하고 PID 출력을 그대로 보낸다. |
 | `pitch` | 비행 조건에서만 피치 후보를 PID 대비 ±0.08, 절대값 1 이내로 제한해 보낸다. |
 
-`smoke`의 확인 로그는 실험 디렉터리의 `build/loopsym-smoke.log`에 남는다. 성공해도 비행 중 제어 성능은 따로 검증해야 한다. 다른 세 모드는 PX4 콘솔을 유지한다. 환경 변수 `LOOPSYM_APE_MODE`가 없으면 실험은 꺼진다. CMake는 `px4_sitl_default`에만 코드를 포함한다.
+`smoke`의 확인 로그는 실험 디렉터리의 `build/loopsym-smoke.log`에 남는다. 성공해도 비행 중 제어 성능은 따로 검증해야 한다. 다른 세 모드는 PX4 콘솔을 유지한다. 네 번째 인자로 `fly`를 주면 `flight.py`가 같은 시나리오(2.5 m 이륙, 10 s 호버, `DO_REPOSITION`으로 북 3 m·1 m/s, 15 s, 원위치, 15 s, 착륙)를 자동 비행하고 종료한다. 이때 `SDLOG_PROFILE=57`(기본, 시스템 식별, 고속, 디버그)로 250 Hz 토크·각속도와 `debug_array`(LOOPSYM, 슬롯 설명은 `ApeAdapter.hpp`)를 ULog에 남긴다. 분석은 `python -m tools.analyze_ape_sitl --out <새 경로> off=<ulg> shadow=<ulg> pitch=<ulg>`. 환경 변수 `LOOPSYM_APE_MODE`가 없으면 실험은 꺼진다. CMake는 `px4_sitl_default`에만 코드를 포함한다.
 
 ```bash
 bash run.sh "$HOME/PX4-Autopilot" "$HOME/loopsym-px4-116" shadow

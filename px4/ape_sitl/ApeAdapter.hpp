@@ -10,7 +10,9 @@
 #include <drivers/drv_hrt.h>
 #include <px4_platform_common/log.h>
 #include <lib/matrix/matrix/math.hpp>
+#include <uORB/Publication.hpp>
 #include <uORB/Subscription.hpp>
+#include <uORB/topics/debug_array.h>
 #include <uORB/topics/control_allocator_status.h>
 #include <uORB/topics/vehicle_attitude.h>
 #include <uORB/topics/vehicle_attitude_setpoint.h>
@@ -53,6 +55,7 @@ public:
 		    || hrt_elapsed_time(&a.timestamp) > 50000 || hrt_elapsed_time(&sp.timestamp) > 150000
 		    || hrt_elapsed_time(&ca.timestamp) > 50000 || sp.reset_integral) {
 			_core.reset();
+			record(pid, NAN, pid, NAN, false, flying, false, NAN, accel, dt);
 			return pid;
 		}
 
@@ -75,10 +78,31 @@ public:
 				 static_cast<double>(result.output), static_cast<double>(ca.unallocated_torque[1]));
 		}
 
+		record(pid, result.candidate, result.output, ca.unallocated_torque[1], result.running, true, valid,
+		       reference.theta() - actual.theta(), accel, dt);
 		return result.output;
 	}
 
 private:
+	// SITL record at the rate-loop rate, logged with SDLOG_PROFILE debug bit (5). Slots:
+	// 0 pid, 1 candidate, 2 sent, 3 unallocated pitch torque, 4 running, 5 flying gate, 6 valid,
+	// 7 pitch error rad, 8 pitch angular accel, 9 dt s, 10 limited candidate (what pitch mode sends).
+	void record(float pid, float candidate, float sent, float residual, bool running, bool flying, bool valid,
+		    float error, float accel, float dt)
+	{
+		debug_array_s d{};
+		d.id = 1;
+		std::strncpy(d.name, "LOOPSYM", sizeof(d.name));
+		const float limited = std::isfinite(candidate)
+				      ? fmaxf(-1.f, fminf(1.f, pid + fmaxf(-.08f, fminf(.08f, candidate - pid)))) : NAN;
+		const float v[] {pid, candidate, sent, residual, running ? 1.f : 0.f, flying ? 1.f : 0.f, valid ? 1.f : 0.f,
+				 error, accel, dt, limited};
+		std::memcpy(d.data, v, sizeof(v));
+		d.timestamp = hrt_absolute_time();
+		_debug.publish(d);
+	}
+
+	uORB::Publication<debug_array_s> _debug{ORB_ID(debug_array)};
 	uORB::Subscription _att{ORB_ID(vehicle_attitude)};
 	uORB::Subscription _target{ORB_ID(vehicle_attitude_setpoint)};
 	uORB::Subscription _allocation{ORB_ID(control_allocator_status)};
