@@ -1,5 +1,7 @@
 # Ubuntu Codex 작업 인계서 · Loopsym → PX4 → Gazebo X500
 
+> **후속:** 1~6절은 2026-12-20에 완료됐다. 결과는 [docs/ape_sitl_ubuntu.md](docs/ape_sitl_ubuntu.md), 다음 작업은 [CODEX_APE_SITL_NEXT.md](CODEX_APE_SITL_NEXT.md)를 본다.
+
 **이 문서를 읽은 Codex는 Ubuntu 환경을 먼저 확인하고, 기존 연구 코드를 이어서 빌드·실행·검증한다.** 첫 목표는 기본 PX4와 Loopsym 제어기를 포함한 PX4가 각각 Gazebo X500에서 정상 기동하는지 확인하는 것이다. 이후 시뮬레이션 이륙과 호버링, 동일 조건의 제어기 비교와 ULog 분석까지 진행한다. 계획을 제시한 뒤 실제 실행과 오류 수정도 계속한다.
 
 **범위는 SITL 전용이다.** 실제 비행제어기 연결, 펌웨어 업로드, 실기체 시동과 비행은 제외한다. 기존 PX4 소스와 로컬 수정은 보존한다. Loopsym 작업은 `codex/ape-px4-codegen`에서 이어가며 `main` 병합은 하지 않는다. 진행 상황과 결과는 한국어로 보고한다.
