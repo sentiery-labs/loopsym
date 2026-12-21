@@ -47,14 +47,14 @@ bash run.sh "$HOME/PX4-Autopilot" "$HOME/loopsym-px4-116" shadow
 ## 구현 경계
 
 - [PX4 제어 루프](https://github.com/PX4/PX4-Autopilot/blob/v1.16.0/src/modules/mc_rate_control/MulticopterRateControl.cpp)가 기본 각속도 PID를 계산한 직후 피치 토크만 선택한다. 롤, 요, 추력 및 PX4 제어할당기는 그대로 유지한다.
-- `ApeAdapter.hpp`는 목표·측정 자세의 피치 차, 동체 각속도, 각가속도를 사용한다. 착륙, 자세제어 비활성, 배터리 스케일 활성, 오래된 신호, 허용 자세 범위 이탈 등에서는 PID를 유지하고 실험 상태를 초기화한다.
+- `ApeAdapter.hpp`는 목표·측정 자세의 피치 차, 동체 각속도, 각가속도를 사용한다. 착륙 감지, 자세제어 비활성, 배터리 스케일 활성, 오래된 신호, 허용 자세 범위 이탈 등에서는 APE 상태를 초기화하고 PID로 복귀한다. 선택한 접지 필터는 APE 비활성 구간의 PID에만 적용된다.
 - `ApePitch.hpp`는 기준 자세를 각 표본 내에서 일정하다고 가정하고 최대 0.5 ms 간격의 전진 오일러로 내부 상태를 적분한다. 직전 명령에서 최신 `unallocated_torque[1]`을 뺀 값을 관측기에 사용한다. 시각이 정확히 일치하지 않을 수 있고 모터 동특성이 빠져 있는 추정값이다.
 - 제어 입력은 PX4 정규화 토크다. 1 단위당 200 rad/s²는 호버 부근의 임시 가정이다. [X500 모델](https://github.com/PX4/PX4-gazebo-models/blob/e05f4312d3f28aa621157610584a4870406cb6d3/models/x500_base/model.sdf)의 동체 관성을 사용하지만 전체 관성과 실제 전달 이득은 따로 식별해야 한다.
 - Windows에서 C++ 코어와 모의 메시지 연결을 시험할 수 있다. 실제 PX4 빌드와 Gazebo 실행 판정에는 Ubuntu의 `smoke` 결과가 필요하다.
 
 ## X500 보정 실험
 
-[실제 Gazebo SITL 반복 결과](../../docs/ape_sitl_ubuntu.md#보정-후-반복-비행)에서 호버 진동과 PID 복귀 직후의 토크 변화량이 줄었다. 접지 시 토크 피크가 남아 있어 보정은 선택 사항으로 유지한다. `LOOPSYM_APE_TUNED`를 지정하지 않으면 기존 동작을 사용한다.
+[실제 Gazebo SITL 반복 결과](../../docs/ape_sitl_ubuntu.md#보정-후-반복-비행)에서 호버 진동과 PID 복귀 직후의 토크 변화량이 줄었다. 접지 시 피치 토크 보정은 [별도 옵션](#x500-접지-시험)으로 제공한다. `LOOPSYM_APE_TUNED`를 지정하지 않으면 기존 동작을 사용한다.
 
 저장소 루트에서 아래처럼 실행한다. 자동 비행은 `pymavlink`, 분석은 `numpy`, `pyulog`, `matplotlib`를 쓴다. PX4 통합 트리가 이미 있으면 같은 v1.16.0 오버레이인지 확인하고 Loopsym 헤더를 복사한다. `run.sh`는 세 헤더가 다르면 중단한다. 시뮬레이터는 한 번에 하나만 실행한다.
 
@@ -87,3 +87,35 @@ LOOPSYM_APE_TUNED=1 bash px4/ape_sitl/run.sh "$B" "$A" pitch fly
 기존 통합 트리에서는 `--upgrade`가 v1.16.0의 이전 Loopsym 연결 코드와 정확히 일치하는 경우에만 `MulticopterRateControl.cpp`의 연결 부분을 갱신한다. 다른 수정이 있으면 새 통합 트리를 사용한다. PID는 출력 계산 뒤 적분항을 갱신하므로 APE 활성 표본에서 그 갱신을 지우면 다음 PID 복귀 때 미사용 적분이 한꺼번에 적용되는 현상을 줄일 수 있다.
 
 분석 결과의 `landing.png`는 각 비행의 착륙 구간 최대 절대 토크 시각을 0 ms로 맞춰 그린다. `metrics.csv`의 `since_active_ms`는 그 시각까지 마지막 APE 작동 표본에서 지난 시간이다. shadow에서는 후보 계산을 뜻한다. `ground_contact_after_peak_ms`와 `maybe_landed_after_peak_ms`는 피크에서 해당 감지 플래그가 켜진 시각까지의 차이로, 음수이면 감지 신호가 먼저다. 토크와 같은 시각의 디버그 표본이 없으면 피크 시점 PID와 APE 상태는 비워 둔다.
+
+## X500 접지 시험
+
+기본값은 기존 착륙과 같다. 아래 두 옵션은 평평한 기본 월드, 이륙 지점으로 돌아와 자동 착륙하는 X500 SITL에서만 평가했다. 기존 트리에는 먼저 착륙 속도 보정 코드를 설치한다. 새 트리는 `run.sh`가 준비한다. 접촉 기록에는 Gazebo Harmonic의 Python 모듈 `gz.transport13`과 `gz.msgs10`이 필요하다.
+
+```bash
+B="$HOME/px4-v116-baseline"
+A="$HOME/loopsym-px4-116"
+if test -f "$A/src/modules/mc_rate_control/ApePitch.hpp"; then
+  python3 px4/ape_sitl/prepare.py "$B" "$A" --upgrade --landing || exit 1
+  cp px4/ape_sitl/{ApePitch,ApeAdapter,GeneratedApe}.hpp "$A/src/modules/mc_rate_control/"
+fi
+unset PX4_SIM_SPEED_FACTOR
+R="$PWD/results/ape-sitl-touch-$(date +%Y%m%d-%H%M%S)"
+LOOPSYM_APE_TUNED=1 LOOPSYM_LAND=stock LOOPSYM_TOUCH_FILTER=0 LOOPSYM_CONTACT_DIR="$R/stock" \
+  bash px4/ape_sitl/run.sh "$B" "$A" pitch fly || exit 1
+LOOPSYM_APE_TUNED=1 LOOPSYM_LAND=soft LOOPSYM_TOUCH_FILTER=1 LOOPSYM_CONTACT_DIR="$R/both" \
+  bash px4/ape_sitl/run.sh "$B" "$A" pitch fly || exit 1
+python3 -m tools.analyze_ape_contact --out "$R/contact.csv" --plot "$R/contact.png" "$R/stock" "$R/both"
+```
+
+| 설정 | 동작 |
+|---|---|
+| `LOOPSYM_LAND=stock` 또는 `soft` | 기본 stock. soft는 지면 거리 센서가 없을 때 홈 기준 1.0~0.35 m 구간에서 착륙 속도를 `MPC_LAND_CRWL`까지 줄인다. 평지 전용이며 off·shadow에도 독립적으로 적용된다. |
+| `LOOPSYM_TOUCH_FILTER=0` 또는 `1` | 기본 0. 1은 pitch와 고도 조건이 켜졌을 때 하강 중 가속도 충격을 감지해 피치 PID를 잠시 저역 통과시키고 지지 상태에서 피치 적분을 초기화한다. 단독 적용 시 지연된 토크 피크가 관측됐다. 실험할 때는 soft와 함께 사용한다. |
+| `LOOPSYM_CONTACT_DIR` | 생략하면 기존 비행. 지정하면 비행마다 새 경로에 `flight.ulg`, `px4.log`, `contact.csv`, 첫 메시지와 계측 모델을 저장한다. 빌드의 로거 목록을 잠시 설치하며 기존 파일과 충돌하면 중단한다. 제어기는 이 접촉 기록을 읽지 않는다. |
+| `LOOPSYM_GEAR` | 계측 시 기본 rails. pads는 네 점 지지, toe와 heel은 앞과 뒤의 높이에 약 2 mm 차이를 두는 진단용 형상이다. 원본 모델은 그대로 둔다. |
+| `LOOPSYM_FAST=1` | 계측 비행에서만 별도 월드의 실시간 배율을 4로 요청하고 비행 구간을 시뮬레이션 시계로 잰다. 기본은 1배속이다. |
+
+`debug_array` 23~26번은 필터 혼합 비율, 충격 감지에 사용한 기체 z축 가속도(m/s²), 기능 활성 설정, 접촉 뒤 적분 초기화 요청이다. 0번은 필터 전 PID, 2번은 최종 전송 명령이다. APE의 ±0.08 제한은 APE 활성 중에만 적용된다. 접지 시 필터가 만드는 PID 대비 차이는 이보다 클 수 있다. `ape_at_limit_pct`에는 APE 작동 중 한계에 닿은 표본만 분자에 포함한다.
+
+접지 그래프의 0 ms는 Gazebo에서 스키드에 양의 수직력이 처음 기록된 시각이다. 실선은 전송된 토크, 점선은 보정 전 PID다. 착륙 전체의 피크와 늦게 나타나는 피크는 각각 `torque`와 `late_torque` 열에서 확인한다. [비행 결과와 사용 범위](../../docs/ape_sitl_contact.md)를 참고한다.

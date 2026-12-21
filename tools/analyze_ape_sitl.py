@@ -27,8 +27,8 @@ def pitch_deg(q0, q1, q2, q3):
     return np.degrees(np.arcsin(np.clip(2 * (q0 * q2 - q3 * q1), -1, 1)))
 
 
-def load(path):
-    u = ULog(str(path))
+def load(path, *, ulog=None):
+    u = ULog(str(path)) if ulog is None else ulog
     att, sp = topic(u, "vehicle_attitude"), topic(u, "vehicle_attitude_setpoint")
     t = att["timestamp"]
     theta = pitch_deg(att["q[0]"], att["q[1]"], att["q[2]"], att["q[3]"])
@@ -73,7 +73,8 @@ def load(path):
             for i, key in enumerate(("pid", "candidate", "sent", "residual", "running", "flying", "valid",
                                      "error", "accel", "dt", "limited", "gamma", "xi", "reason", "allocated",
                                      "age", "scale", "delay", "conversion", "gate", "tuned",
-                                     "reset_i", "reset_requested")):
+                                     "reset_i", "reset_requested", "touch_weight", "touch_az", "touch_enabled",
+                                     "touch_reset")):
                 out[key] = d[f"data[{i}]"][select]
     return out
 
@@ -147,8 +148,13 @@ def metrics(f, name, w):
         delta = f["sent"][dm] - f["pid"][dm]
         if not np.isfinite(delta).all():
             raise ValueError("Nonfinite pitch command or PID output")
-        row["ape_minus_pid_max"] = np.abs(delta).max()
-        row["ape_at_limit_pct"] = 100 * np.mean(np.abs(delta) > .0799)
+        # A post-impact PID filter is separate from the APE ±0.08 limiter.
+        ape_delta = np.where(f["running"][dm] > 0, delta, 0)
+        row["ape_minus_pid_max"] = np.abs(ape_delta).max()
+        row["ape_at_limit_pct"] = 100 * np.mean(np.abs(ape_delta) > .0799)
+        if "touch_weight" in f:
+            row["touch_samples"] = int(np.count_nonzero(f["touch_weight"][dm]))
+            row["touch_reset_samples"] = int(np.count_nonzero(f["touch_reset"][dm]))
         row.update(sent_mean=f["sent"][dm].mean(), pid_mean=f["pid"][dm].mean(),
                    sent_minus_pid_mean=delta.mean(), sent_minus_pid_rms=np.sqrt(np.mean(delta**2)))
         if f["scale"][0] > 0:  # earlier logs have zero-filled diagnostic slots

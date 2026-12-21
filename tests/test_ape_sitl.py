@@ -1,4 +1,5 @@
 """SITL overlay regressions that run without a simulator or flight hardware."""
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -37,6 +38,16 @@ def test_hover_peak_and_state_resets():
     assert row["state_resets"] == 3
     assert row["invalid_samples"] == 2
     assert row["ape_at_limit_pct"] == 0
+    # Impact filtering runs after APE deactivation. Its delta is not an APE limit hit.
+    f["touch_weight"] = zeros.copy()
+    f["touch_reset"] = zeros.copy()
+    f["touch_weight"][1] = f["touch_reset"][1] = 1
+    f["pid"] = zeros.copy()
+    f["pid"][1] = -.4
+    filtered = metrics(f, "full", (0, 10_000_000))
+    assert filtered["touch_samples"] == filtered["touch_reset_samples"] == 1
+    assert filtered["ape_at_limit_pct"] == 0
+    assert filtered["ape_minus_pid_max"] == pytest.approx(.03, abs=1e-6)
     f["motors"][3, -1] = .99
     assert metrics(f, "full", (0, 10_000_000))["motor_sat_pct"] == pytest.approx(.04)
 
@@ -83,3 +94,96 @@ def test_hook_upgrade_accepts_only_legacy_overlay(tmp_path, monkeypatch):
     prepare.upgrade_overlay(tmp_path)
     assert src.read_text() == prepare.rate_overlay(original)
     assert src.read_text().count("_rate_control.resetIntegral(1);") == 1
+
+
+def test_landing_overlay_scoped_idempotent_and_strict(tmp_path, monkeypatch):
+    from px4.ape_sitl import prepare
+
+    original = "\tbool range_dist_available = PX4_ISFINITE(_dist_to_bottom);\n"
+    src = tmp_path / prepare.AUTO
+    src.parent.mkdir(parents=True)
+    src.write_text(original)
+    monkeypatch.setattr(prepare, "git", lambda *args: prepare.REV)
+    monkeypatch.setattr(prepare.subprocess, "check_output", lambda *args, **kw: original)
+    with pytest.raises(ValueError, match="pinned"):
+        prepare.install_landing(tmp_path)
+    module = tmp_path / prepare.MODULE
+    module.mkdir(parents=True)
+    (module / "ApeAdapter.hpp").touch()
+    prepare.install_landing(tmp_path)
+    prepare.install_landing(tmp_path)
+    patch = src.read_text()
+    assert patch.count('getenv("LOOPSYM_LAND")') == 1
+    assert "CONFIG_ARCH_BOARD_PX4_SITL" in patch
+    assert "!range_dist_available" in patch
+    src.write_text(patch + "// user edits")
+    with pytest.raises(ValueError, match="Unrecognized"):
+        prepare.install_landing(tmp_path)
+    assert src.read_text().endswith("// user edits")
+    with pytest.raises(ValueError, match="Unexpected"):
+        prepare.landing_overlay(original + original)
+
+
+def test_contact_recording_topics_ownership(monkeypatch, tmp_path):
+    from px4.ape_sitl.contact import logging_topics
+
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / "build/px4_sitl_default/etc/logging/logger_topics.txt"
+    path.parent.parent.mkdir(parents=True)
+    with pytest.raises(RuntimeError):
+        with logging_topics():
+            assert "sensor_accel 0 0" in path.read_text()
+            raise RuntimeError("aborted flight")
+    assert not path.exists()
+    path.write_text("existing config")
+    with pytest.raises(FileExistsError):
+        with logging_topics():
+            pytest.fail("must not replace an existing logger file")
+    assert path.read_text() == "existing config"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Linux SITL symbolic links")
+@pytest.mark.parametrize("gear,angle,count", [("rails", 0, 2), ("toe", .008, 2), ("heel", -.008, 2), ("pads", 0, 4)])
+def test_contact_model_separate_and_instrumented(tmp_path, gear, angle, count):
+    import xml.etree.ElementTree as ET
+    from px4.ape_sitl.contact import model
+
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "model.config").touch()
+    (src / "meshes").mkdir()
+    (src / "materials").mkdir()
+    collisions = "".join(f'<collision name="base_link_collision_{i}"><pose>0 {y} -.2195 0 0 0</pose>'
+                         '<geometry><box><size>0.25 0.015 0.015</size></box></geometry></collision>'
+                         for i, y in [(3, -.132), (4, .132)])
+    original = f'<sdf><model><link name="base_link">{collisions}</link></model></sdf>'
+    (src / "model.sdf").write_text(original)
+    names = model(src, tmp_path / "overlay", gear)
+    assert (src / "model.sdf").read_text() == original
+    sdf = ET.parse(tmp_path / "overlay/x500_base/model.sdf")
+    assert len(names) == count
+    assert set(names) == {s.text for s in sdf.findall(".//sensor/contact/collision")}
+    for node in sdf.findall(".//link/collision"):
+        assert float(node.findtext("pose").split()[4]) == angle
+        if gear == "pads":
+            assert node.findtext("geometry/sphere/radius") == "0.0075"
+
+
+def test_first_normal_load_and_body_frame():
+    pytest.importorskip("numpy")
+    pytest.importorskip("pyulog")
+    from tools.analyze_ape_contact import first_contact
+
+    def point(t, y, force):
+        return dict(time_us=t, x=1, y=y, part="rail", body1="x500::rail", body2="ground_plane::link",
+                    depth=.001, fz=force)
+
+    rows = [point(200, 1, 50), point(105, 1, 0), point(90, -1, 40),
+            point(120, 2.125, 3), point(120, 1.875, 1)]
+    hit = first_contact(rows, 100, x=2, y=1, yaw=0)
+    assert hit["contact_us"] == 120
+    assert hit["front"] == hit["rear"] == 1
+    assert hit["normal_N"] == 4
+    assert hit["center_mm"] == pytest.approx(62.5)
+    with pytest.raises(ValueError):
+        first_contact(rows, 250, x=0, y=0, yaw=0)

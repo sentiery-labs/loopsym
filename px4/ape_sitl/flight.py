@@ -10,6 +10,7 @@ import pty
 import re
 import select
 import signal
+import shutil
 import time
 
 from pymavlink import mavutil
@@ -22,39 +23,91 @@ HOVER_S = 10.0
 HOLD_S = 15.0
 
 
+def shutdown(child, master):
+    try:
+        os.write(master, b"shutdown\n")
+    except OSError:
+        pass
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGKILL):
+        for _ in range(50):
+            if os.waitpid(child, os.WNOHANG)[0]:
+                child = 0
+                break
+            time.sleep(.1)
+        if not child:
+            break
+        try:
+            os.killpg(child, sig)
+        except ProcessLookupError:
+            break
+    if child:
+        os.waitpid(child, 0)
+    os.close(master)
+    stop_gazebo()
+
+
 def main():
     mode = os.environ.get("LOOPSYM_APE_MODE", "off")
     stamp = time.strftime("%Y%m%d-%H%M%S")
     log = Path(f"build/loopsym-flight-{mode}-{stamp}.log")
+    monitor = None
+    if os.environ.get("LOOPSYM_CONTACT_DIR"):
+        from contact import prepare, Recorder
+        monitor = prepare()
+    accelerated = os.environ.get("LOOPSYM_FAST") == "1"
+    if accelerated and not monitor:
+        raise SystemExit("Fast mode needs the contact test world")
     child, master = pty.fork()
     if child == 0:
         # Full-rate rate loop, actuator and debug_array (LOOPSYM record) topics in the ULog; no GCS link needed.
         os.environ.update(PX4_PARAM_SDLOG_PROFILE="57", PX4_PARAM_NAV_DLL_ACT="0")
+        if accelerated:
+            from contact import start_server
+            start_server(monitor[0])
         os.execlp("make", "make", "-j2", "px4_sitl", "gz_x500")
 
     out = ""
     events = []
     mav = None
+    recorder = None
+    sim_ms = None
 
     def pump(seconds):
-        nonlocal out
+        nonlocal out, sim_ms
         end = time.monotonic() + seconds
         while time.monotonic() < end:
             if mav is not None:
                 # Fail the run and enter the shutdown handler on loss of attitude control.
                 while True:
-                    att = mav.recv_match(type="ATTITUDE", blocking=False)
+                    att = mav.recv_match(type=["ATTITUDE", "GLOBAL_POSITION_INT"], blocking=False)
                     if att is None:
                         break
+                    if att.get_type() == "GLOBAL_POSITION_INT":
+                        if monitor and abs(att.relative_alt) > 6000:
+                            raise SystemExit("Aborted SITL flight: outside X500 height envelope")
+                        continue
+                    sim_ms = att.time_boot_ms
                     if not all(math.isfinite(x) and abs(x) < math.radians(35) for x in (att.pitch, att.roll)):
                         raise SystemExit("Aborted SITL flight: excessive tilt or nonfinite attitude")
-            if select.select([master], [], [], .1)[0]:
+            if select.select([master], [], [], .005 if accelerated else .1)[0]:
                 block = os.read(master, 8192)
                 if not block:
                     raise SystemExit("PX4 exited")
                 f.write(block)
                 f.flush()
                 out = re.sub(r"\x1b\[[0-9;]*[a-zA-Z]", "", out + block.decode(errors="replace"))[-400000:]
+
+    def hold(seconds):
+        if not accelerated:
+            return pump(seconds)
+        if sim_ms is None:
+            raise SystemExit("Missing simulated time")
+        target = sim_ms + 1000 * seconds
+        end = time.monotonic() + 2 * seconds + 5
+        while sim_ms < target:
+            if time.monotonic() >= end:
+                raise SystemExit("Stopped simulated clock")
+            pump(.005)
 
     def wait(pattern, seconds, after=0):
         end = time.monotonic() + seconds
@@ -67,7 +120,7 @@ def main():
 
     def send(line):
         os.write(master, (line + "\n").encode())
-        pump(1.5)
+        pump(.4 if accelerated else 1.5)
 
     def mark(name):
         events.append((name, time.monotonic()))
@@ -78,23 +131,25 @@ def main():
         with log.open("wb") as f:
             wait(r"model: x500_", 180)
             wait(rf"LOOPSYM_APE mode={mode}\b", 60)
+            if os.environ.get("LOOPSYM_TOUCH_FILTER") == "1":
+                wait(r"LOOPSYM_TOUCH_FILTER=1\b", 10)
             ulog = wait(r"Opened full log file: \./(log/\S+\.ulg)", 60).group(1)
             wait(r"home set", 60)
-            pump(5)
+            pump(2 if accelerated else 5)
             mav = mavutil.mavlink_connection("udpin:127.0.0.1:14540")
             if mav.wait_heartbeat(timeout=30) is None:
                 raise SystemExit("Missing local SITL heartbeat")
             for _ in range(20):
                 start = len(out)
                 send("commander takeoff")
-                pump(3)
+                pump(.8 if accelerated else 3)
                 if re.search(r"Armed by|Takeoff detected", out[start:]):
                     break
             wait(r"Takeoff detected", 30)
             mark("takeoff")
-            pump(12)
+            hold(12)
             mark("hover")
-            pump(HOVER_S)
+            hold(HOVER_S)
             pos = mav.recv_match(type="GLOBAL_POSITION_INT", blocking=True, timeout=5)
             if pos is None:
                 raise SystemExit("Missing SITL position")
@@ -104,43 +159,41 @@ def main():
                                          mavutil.mavlink.MAV_CMD_DO_REPOSITION, 0, 0, SPEED, 1, 0, math.nan,
                                          int((lat + math.degrees(dlat / 6378137.0)) * 1e7), int(lon * 1e7), math.nan)
                 mark(name)
-                pump(HOLD_S)
+                hold(HOLD_S)
+            if monitor:
+                recorder = Recorder(*monitor)
             start = len(out)
             send("commander land")
             mark("land")
             wait(r"Landing detected", 60, start)
             wait(r"Disarmed", 30, start)
             mark("disarmed")
-            pump(2)
+            hold(2)
             ok = True
     finally:
         try:
-            os.write(master, b"shutdown\n")
-        except OSError:
-            pass
-        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGKILL):
-            for _ in range(50):
-                if os.waitpid(child, os.WNOHANG)[0]:
-                    child = 0
-                    break
-                time.sleep(.1)
-            if not child:
-                break
-            try:
-                os.killpg(child, sig)
-            except ProcessLookupError:
-                break
-        if child:
-            os.waitpid(child, 0)
-        os.close(master)
-        stop_gazebo()
+            if recorder:
+                recorder.close()
+        finally:
+            shutdown(child, master)
     t0 = events[0][1] if events else 0
     print("events " + " ".join(f"{n}={t - t0:.1f}" for n, t in events))
     if not ok:
         print(out[-2500:])
         raise SystemExit(f"Flight incomplete. Check {log}")
+    if monitor:
+        folder = monitor[0]
+        shutil.copy2(Path("build/px4_sitl_default/rootfs") / ulog, folder / "flight.ulg")
+        shutil.copy2(log, folder / "px4.log")
+        if not recorder or not recorder.first.is_file():
+            raise SystemExit(f"No Gazebo contact samples in {folder}")
     print(f"PASS mode={mode} ulog=build/px4_sitl_default/rootfs/{ulog} console={log}")
 
 
 if __name__ == "__main__":
-    main()
+    if os.environ.get("LOOPSYM_CONTACT_DIR"):
+        from contact import logging_topics
+        with logging_topics():
+            main()
+    else:
+        main()

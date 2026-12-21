@@ -13,6 +13,8 @@
 #include <uORB/Publication.hpp>
 #include <uORB/Subscription.hpp>
 #include <uORB/topics/debug_array.h>
+#include <uORB/topics/sensor_accel.h>
+#include <uORB/topics/vehicle_status.h>
 #include <uORB/topics/control_allocator_status.h>
 #include <uORB/topics/vehicle_local_position.h>
 #include <uORB/topics/vehicle_attitude.h>
@@ -44,6 +46,8 @@ public:
 			_enabled = false;
 		}
 
+		_filter = _enabled && _apply && _gate && setting("LOOPSYM_TOUCH_FILTER", 0) == 1;
+		PX4_INFO("LOOPSYM_TOUCH_FILTER=%d", int(_filter));
 		PX4_INFO("LOOPSYM_APE scale=%d delay=%d conversion=%d gate=%d tuned=%d reset_i=%d",
 			 _scale, _delay, _conversion, _gate, _tuned, _reset_i);
 		PX4_INFO("LOOPSYM_APE mode=%s", _enabled ? (_apply ? "pitch" : "shadow") : "off");
@@ -60,7 +64,10 @@ public:
 
 	// Called immediately after update(). Keep standby pitch PID from
 	// accumulating an integral it cannot apply. Shadow must never do this.
-	bool reset_pitch_integral() const { return _enabled && _apply && _reset_i && _core.running(); }
+	bool reset_pitch_integral() const
+	{
+		return _enabled && _apply && ((_reset_i && _core.running()) || (_filter && _touch.reset_integral()));
+	}
 
 	float update(float pid, const matrix::Vector3f &rates, float accel, uint64_t sample, bool flying)
 	{
@@ -78,14 +85,16 @@ public:
 		const bool height_ok = !_gate || (_position.copy(&pos) && pos.z_valid
 						&& hrt_elapsed_time(&pos.timestamp) <= 100000 && pos.z < -.5f);
 
+		const float landed_pid = _filter ? landing_pid(pid, rates, dt, flying, pos) : pid;
+
 		if (!flying || !height_ok || !_att.copy(&a) || !_target.copy(&sp) || !_allocation.copy(&ca)
 		    || hrt_elapsed_time(&a.timestamp) > 50000 || hrt_elapsed_time(&sp.timestamp) > 150000
 		    || hrt_elapsed_time(&ca.timestamp) > 50000 || sp.reset_integral) {
 			const auto reason = !flying ? ApePitch::GATE : (!height_ok ? ApePitch::HEIGHT : ApePitch::STALE);
-			auto result = _core.stop(pid, reason);
+			auto result = _core.stop(landed_pid, reason);
 			result.candidate = NAN;
 			record(pid, result, NAN, flying, false, NAN, accel, dt);
-			return pid;
+			return result.output;
 		}
 
 		const matrix::Quatf q{a.q};
@@ -113,6 +122,31 @@ public:
 	}
 
 private:
+	float landing_pid(float pid, const matrix::Vector3f &rates, float dt, bool flying,
+			  const vehicle_local_position_s &pos)
+	{
+		vehicle_status_s status{};
+		vehicle_attitude_s attitude{};
+		sensor_accel_s imu{};
+		_impact_az = NAN;
+
+		if (flying && pos.z_valid && pos.v_z_valid && fabsf(pos.z) < .35f
+		    && hrt_elapsed_time(&pos.timestamp) < 100000
+		    && _status.copy(&status) && status.nav_state == vehicle_status_s::NAVIGATION_STATE_AUTO_LAND
+		    && !status.failsafe && hrt_elapsed_time(&status.timestamp) < 1000000
+		    && _att.copy(&attitude) && hrt_elapsed_time(&attitude.timestamp) < 50000
+		    && fabsf(rates(0)) < 2.f && fabsf(rates(1)) < 2.f) {
+			const matrix::Eulerf angles{matrix::Quatf{attitude.q}};
+			if (fabsf(angles.phi()) < .17f && fabsf(angles.theta()) < .17f) {
+				for (unsigned i = 0; i < sensor_accel_s::ORB_QUEUE_LENGTH && _imu.update(&imu); ++i) {
+					if (hrt_elapsed_time(&imu.timestamp) < 12000) { _impact_az = imu.z; }
+				}
+			}
+		}
+
+		return _touch.step(pid, dt, std::isfinite(_impact_az), pos.vz, _impact_az);
+	}
+
 	static int setting(const char *key, int fallback)
 	{
 		const char *value = std::getenv(key);
@@ -130,6 +164,8 @@ private:
 	// 11 gamma, 12 xi (both before reset), 13 Reason, 14 observer command, 15 command age s,
 	// 16 observer scale, 17 delay setting, 18 conversion, 19 height gate setting, 20 tuned,
 	// 21 reset_i setting, 22 actual pitch integral reset request.
+	// 23 raw-PID low-pass blend weight, 24 measured vertical specific force, 25 filter enabled,
+	// 26 post-impact integral reset (distinct from APE-active anti-windup).
 	void record(float pid, const ApePitch::Result &r, float residual, bool flying, bool valid,
 		    float error, float accel, float dt)
 	{
@@ -143,7 +179,8 @@ private:
 				 error, accel, dt, limited, r.gamma, r.xi, static_cast<float>(r.reason), r.allocated, r.age,
 				 static_cast<float>(_scale), static_cast<float>(_delay), static_cast<float>(_conversion),
 				 static_cast<float>(_gate), static_cast<float>(_tuned), static_cast<float>(_reset_i),
-				 reset_pitch_integral() ? 1.f : 0.f};
+				 reset_pitch_integral() ? 1.f : 0.f, _touch.weight(), _impact_az, _filter ? 1.f : 0.f,
+				 _touch.reset_integral() ? 1.f : 0.f};
 		std::memcpy(d.data, v, sizeof(v));
 		d.timestamp = hrt_absolute_time();
 		_debug.publish(d);
@@ -155,6 +192,11 @@ private:
 	uORB::Subscription _allocation{ORB_ID(control_allocator_status)};
 	uORB::Subscription _position{ORB_ID(vehicle_local_position)};
 	int _scale{}, _delay{}, _conversion{}, _gate{}, _tuned{}, _reset_i{};
+	uORB::Subscription _status{ORB_ID(vehicle_status)};
+	uORB::Subscription _imu{ORB_ID(sensor_accel)};
+	TouchdownFilter _touch{};
+	float _impact_az{NAN};
+	bool _filter{false};
 	ApePitch _core{};
 	uint64_t _sample{}, _log_time{};
 	bool _enabled{false}, _apply{false};

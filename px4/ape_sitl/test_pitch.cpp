@@ -5,6 +5,31 @@
 
 int main()
 {
+	// The optional landing response does nothing in cruise or without a
+	// preceding descent. A large vertical impulse starts one short filter.
+	loopsym::TouchdownFilter filter;
+	assert(filter.step(.2f, .004f, false, .3f, -70.f) == .2f);
+	assert(filter.step(.1f, .004f, true, 0.f, -70.f) == .1f);
+	assert(filter.weight() == 0.f && !filter.reset_integral());
+	assert(filter.step(0.f, .004f, true, .3f, -9.8f) == 0.f);
+	float first = filter.step(-.25f, .004f, true, .3f, -70.f);
+	assert(first < 0.f && first > -.01f && filter.weight() == 1.f);
+	assert(!filter.reset_integral());
+	for (int i = 0; i < 85; ++i) {
+		const float before = filter.weight();
+		filter.step(.04f, .004f, true, 0.f, -9.8f);
+		assert(filter.weight() <= before && filter.reset_integral());
+	}
+	assert(filter.weight() == 0.f);
+	assert(filter.step(.2f, .004f, true, -.4f, -40.f) == .2f);
+	assert(!filter.reset_integral());
+	assert(filter.step(.1f, .004f, false, 0.f, -9.8f) == .1f);
+	filter.step(0.f, .004f, true, .4f, -10.f);
+	filter.step(.5f, .004f, true, 0.f, -30.f);
+	assert(filter.weight() == 1.f);
+	assert(filter.step(.2f, .004f, true, 0.f, NAN) == .2f);
+	assert(filter.weight() == 0.f && !filter.reset_integral());
+
 	using loopsym::ApePitch;
 	ApePitch c;
 	ApePitch::Sample s{.004f, .05f, 0.f, 0.f, 0.f, 0.f, 0.f, true};

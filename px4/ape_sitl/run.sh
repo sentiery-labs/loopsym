@@ -9,6 +9,18 @@ case "$mode" in
     smoke|off|shadow|pitch) ;;
     *) echo 'Choose smoke, off, shadow or pitch.' >&2; exit 2 ;;
 esac
+case "${LOOPSYM_LAND:-stock}" in
+    stock|soft) ;;
+    *) echo 'LOOPSYM_LAND must be stock or soft.' >&2; exit 2 ;;
+esac
+if [[ -n "${LOOPSYM_CONTACT_DIR:-}" ]]; then
+    export LOOPSYM_CONTACT_DIR="$(realpath -m -- "$LOOPSYM_CONTACT_DIR")"
+fi
+if [[ "${LOOPSYM_TOUCH_FILTER:-0}" != 0 ]]; then
+    if [[ "$LOOPSYM_TOUCH_FILTER" != 1 || "$mode" != pitch || "${LOOPSYM_APE_GATE:-${LOOPSYM_APE_TUNED:-0}}" != 1 ]]; then
+        echo 'Touchdown filtering requires pitch mode and the X500 height gate.' >&2; exit 2
+    fi
+fi
 
 uname -sm
 grep '^PRETTY_NAME=' /etc/os-release
@@ -19,11 +31,15 @@ done
 gz sim --versions
 git -C "$src" rev-parse --verify '6ea3539157ca358c70a515878b77077af7d4611d^{commit}'
 if [[ ! -e "$dst" ]]; then
-    python3 "$here/prepare.py" "$src" "$dst"
+    python3 "$here/prepare.py" "$src" "$dst" --landing
 fi
 cd -- "$dst"
 [[ $(git rev-parse HEAD) == 6ea3539157ca358c70a515878b77077af7d4611d ]] || exit 2
 module=src/modules/mc_rate_control
+if [[ "${LOOPSYM_LAND:-stock}" == soft ]] && ! grep -q 'getenv("LOOPSYM_LAND")' src/modules/flight_mode_manager/tasks/Auto/FlightTaskAuto.cpp; then
+    echo "Landing hook missing. Run python3 $here/prepare.py $src $dst --upgrade --landing." >&2
+    exit 2
+fi
 grep -q 'LOOPSYM_APE_SITL' "$module/CMakeLists.txt"
 grep -q '_loopsym.update' "$module/MulticopterRateControl.cpp"
 if ! grep -q '_loopsym.reset_pitch_integral()' "$module/MulticopterRateControl.cpp"; then

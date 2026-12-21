@@ -7,6 +7,49 @@
 // only at the boundary. For gz_x500 simulation, never for a flight target.
 namespace loopsym
 {
+// Short, unity-DC-gain pitch PID filter for an X500 auto-landing impact.
+// Never use simulated contact or ground truth as a controller input.
+class TouchdownFilter
+{
+public:
+	float weight() const { return _weight; }
+	bool reset_integral() const { return _on_support; }
+
+	float step(float pid, float dt, bool eligible, float vz, float az)
+	{
+		if (!eligible || !std::isfinite(dt) || dt < .000125f || dt > .02f ||
+		    !std::isfinite(pid) || !std::isfinite(vz) || !std::isfinite(az)) {
+			*this = {};
+			return pid;
+		}
+
+		// Require an actual descent before the impact. vz is down-positive.
+		if (!_triggered && _descent > 0.f && az < -18.f) {
+			_triggered = true;
+		}
+
+		// A supported, stationary airframe cannot track further rotations.
+		// Resume integrating if it starts moving vertically again.
+		_on_support = _triggered && fabsf(vz) < .12f;
+		_descent = vz > .15f ? .15f : fmaxf(0.f, _descent - dt);
+		if (!_triggered || _elapsed >= .32f) {
+			_filtered = pid;
+			_weight = 0.f;
+			return pid;
+		}
+
+		// Low-pass the impulse and blend back to the unmodified rate PID.
+		_weight = fminf(1.f, (.32f - _elapsed) / .12f);
+		_filtered += (pid - _filtered) * dt / (.26f + dt);
+		_elapsed += dt;
+		return pid + _weight * (_filtered - pid);
+	}
+
+private:
+	float _descent{}, _elapsed{}, _weight{}, _filtered{};
+	bool _triggered{}, _on_support{};
+};
+
 class ApePitch
 {
 public:

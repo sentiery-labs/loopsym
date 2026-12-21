@@ -7,6 +7,7 @@ import subprocess
 HERE = Path(__file__).resolve().parent
 REV = "6ea3539157ca358c70a515878b77077af7d4611d"
 MODULE = Path("src/modules/mc_rate_control")
+AUTO = Path("src/modules/flight_mode_manager/tasks/Auto/FlightTaskAuto.cpp")
 HEADERS = ("ApeAdapter.hpp", "ApePitch.hpp", "GeneratedApe.hpp")
 
 
@@ -33,6 +34,39 @@ def rate_overlay(text, *, legacy=False):
 \t\t\t\t&& !_landed && !_maybe_landed && !_param_mc_bat_scale_en.get()
 \t\t\t\t&& _vehicle_status.vehicle_type == vehicle_status_s::VEHICLE_TYPE_ROTARY_WING);""" + guard)
     return s
+
+
+def landing_overlay(text):
+    """Use home-relative altitude on the flat X500 test pad when no ranger exists."""
+    anchor = "\tbool range_dist_available = PX4_ISFINITE(_dist_to_bottom);"
+    if text.count(anchor) != 1:
+        raise ValueError("Unexpected PX4 automatic landing source")
+    return text.replace(anchor, anchor + """
+#if defined(CONFIG_ARCH_BOARD_PX4_SITL) && defined(__PX4_POSIX)
+	const char *profile = getenv("LOOPSYM_LAND");
+	const char *model = getenv("PX4_SIM_MODEL");
+	if (!range_dist_available && PX4_ISFINITE(_dist_to_ground)
+	    && profile && strcmp(profile, "soft") == 0
+	    && model && (strcmp(model, "gz_x500") == 0 || strcmp(model, "x500") == 0)) {
+		// Approach at the normal rate, taper to the PX4 crawl setpoint before contact.
+		const float crawl = math::min(vertical_speed, _param_mpc_land_crwl.get());
+		vertical_speed = math::interpolate(_dist_to_ground, .35f, 1.f, crawl, vertical_speed);
+	}
+#endif""")
+
+
+def install_landing(tree):
+    if git(tree, "rev-parse", "HEAD") != REV or not (tree / MODULE / "ApeAdapter.hpp").is_file():
+        raise ValueError("Expected the pinned Loopsym PX4 SITL overlay")
+    original = subprocess.check_output(["git", "-C", str(tree), "show", f"HEAD:{AUTO}"], text=True)
+    source = tree / AUTO
+    current = source.read_text()
+    updated = landing_overlay(original)
+    if current == updated:
+        return
+    if current != original:
+        raise ValueError("Unrecognized automatic landing edits. Choose a new integration directory.")
+    source.write_text(updated, encoding="utf-8", newline="\n")
 
 
 def upgrade_overlay(tree):
@@ -100,10 +134,13 @@ def main():
     parser.add_argument("source", type=Path, help="Local PX4-Autopilot repository with the v1.16.0 commit")
     parser.add_argument("destination", type=Path, help="New directory on the Ubuntu filesystem")
     parser.add_argument("--upgrade", action="store_true", help="Upgrade an existing v1.16 SITL rate hook only")
+    parser.add_argument("--landing", action="store_true", help="Install the optional flat-pad X500 landing hook")
     args = parser.parse_args()
     src, dst = args.source.resolve(), args.destination.resolve()
     if args.upgrade and dst != src and src not in dst.parents:
         upgrade_overlay(dst)
+        if args.landing:
+            install_landing(dst)
         print(f"Checked SITL hook at {dst}. Sync the three Loopsym headers before running.")
         return
     if dst.exists() or src in dst.parents:
@@ -115,6 +152,8 @@ def main():
     git(dst, "checkout", "--detach", REV)
     share_submodules(src, dst)
     overlay(dst)
+    if args.landing:
+        install_landing(dst)
     print(f"Prepared {dst} at {REV}. Keep the source checkout available.")
 
 
