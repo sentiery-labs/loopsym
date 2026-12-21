@@ -11,6 +11,9 @@ case "$mode" in
 esac
 if [[ "$mode" == switch ]]; then
     export LOOPSYM_APE_TUNED=1
+    if [[ "$fly" == fly ]]; then
+        export MAVLINK20=1
+    fi
     if [[ "$fly" == fly && -z "${LOOPSYM_CONTACT_DIR:-}" ]]; then
         export LOOPSYM_CONTACT_DIR="$PWD/results/ape-sitl-switch-$(date +%Y%m%d-%H%M%S)-$$"
     fi
@@ -20,7 +23,7 @@ if [[ "${LOOPSYM_TOUCH_FILTER:-0}" == 2 ]]; then
         echo 'Two-axis touchdown damping requires LOOPSYM_LAND=soft.' >&2; exit 2
     fi
     export LOOPSYM_LAND=soft
-    export PX4_PARAM_MPC_LAND_CRWL=0.18 PX4_PARAM_LNDMC_Z_VEL_MAX=0.15
+    export PX4_PARAM_MPC_LAND_CRWL=0.10 PX4_PARAM_LNDMC_Z_VEL_MAX=0.08
 fi
 case "${LOOPSYM_LAND:-stock}" in
     stock|soft) ;;
@@ -55,7 +58,7 @@ if [[ "${LOOPSYM_LAND:-stock}" == soft ]] && ! grep -q 'getenv("LOOPSYM_LAND")' 
 fi
 grep -q 'LOOPSYM_APE_SITL' "$module/CMakeLists.txt"
 grep -q '_loopsym.update' "$module/MulticopterRateControl.cpp"
-if ! grep -q '_loopsym.reset_roll_integral()' "$module/MulticopterRateControl.cpp"; then
+if ! grep -q 'PARAM_DEFINE_INT32(RC_MAP_APE_SW, 0)' "$module/mc_rate_control_params.c" || ! grep -q '_loopsym.reset_roll_integral()' "$module/MulticopterRateControl.cpp"; then
     echo "Old SITL hook. Run python3 $here/prepare.py $src $dst --upgrade and sync the three headers." >&2
     exit 2
 fi

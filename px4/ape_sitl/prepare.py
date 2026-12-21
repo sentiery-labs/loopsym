@@ -76,6 +76,36 @@ def install_landing(tree):
     source.write_text(updated, encoding="utf-8", newline="\n")
 
 
+def install_mapping(tree):
+    """Expose a dedicated, unassigned switch in the isolated v1.16 parameter table."""
+    rel = MODULE / "mc_rate_control_params.c"
+    original = subprocess.check_output(["git", "-C", str(tree), "show", f"HEAD:{rel}"], text=True)
+    path = tree / rel
+    choices = "\n".join(f" * @value {i} Channel {i}" for i in range(1, 19))
+    choices += "".join(f"\n * @value {18 + i} Joystick AUX {i}" for i in range(1, 7))
+    updated = original + f"""
+/**
+ * APE roll / pitch switch
+ *
+ * Loopsym X500 SITL only. Assign a free calibrated channel before arming.
+ * Select low then high to request APE in Stabilized, Altitude or Position.
+ *
+ * @min 0
+ * @max 24
+ * @group Radio Switches
+ * @value 0 Unassigned
+{choices}
+ */
+PARAM_DEFINE_INT32(RC_MAP_APE_SW, 0);
+"""
+    current = path.read_text()
+    if current == updated:
+        return
+    if current != original:
+        raise ValueError("Unrecognized rate parameter edits. Choose a new integration directory.")
+    path.write_text(updated, encoding="utf-8", newline="\n")
+
+
 def upgrade_overlay(tree):
     """Upgrade the known previous insertion only. Preserve unrelated user edits by refusing a mismatch."""
     if git(tree, "rev-parse", "HEAD") != REV:
@@ -146,6 +176,7 @@ def main():
     src, dst = args.source.resolve(), args.destination.resolve()
     if args.upgrade and dst != src and src not in dst.parents:
         upgrade_overlay(dst)
+        install_mapping(dst)
         if args.landing:
             install_landing(dst)
         print(f"Checked SITL hook at {dst}. Sync the three Loopsym headers before running.")
@@ -159,6 +190,7 @@ def main():
     git(dst, "checkout", "--detach", REV)
     share_submodules(src, dst)
     overlay(dst)
+    install_mapping(dst)
     if args.landing:
         install_landing(dst)
     print(f"Prepared {dst} at {REV}. Keep the source checkout available.")

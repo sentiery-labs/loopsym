@@ -16,6 +16,9 @@
 #include <systemlib/mavlink_log.h>
 #include <uORB/topics/manual_control_setpoint.h>
 #include <uORB/topics/input_rc.h>
+#include <uORB/topics/rc_channels.h>
+#include <uORB/topics/parameter_update.h>
+#include <px4_platform_common/param.h>
 #include <uORB/topics/sensor_accel.h>
 #include <uORB/topics/vehicle_status.h>
 #include <uORB/topics/control_allocator_status.h>
@@ -36,6 +39,10 @@ public:
 		_switch = mode && !std::strcmp(mode, "switch");
 		_apply = _switch || (mode && !std::strcmp(mode, "pitch"));
 		_enabled = !vtol && x500 && mode && (_apply || !std::strcmp(mode, "shadow"));
+		if (_enabled && _switch) {
+			_mapping = param_find("RC_MAP_APE_SW");
+			update_mapping();
+		}
 		_tuned = setting("LOOPSYM_APE_TUNED", _switch ? 1 : 0);
 		_scale = setting("LOOPSYM_APE_SCALE", _tuned ? 153 : 200);
 		_delay = setting("LOOPSYM_APE_DELAY", _tuned ? 7 : 0);
@@ -103,7 +110,7 @@ public:
 		float landed_pid = _filter ? landing_pid(pid, rates, dt, flying, pos) : pid;
 		if (_filter == 2 && _touch.weight() > 0.f) {
 			landed_pid = _touch.damp(pid);
-			_roll_sent = torque(0) = _touch.damp(_roll_pid);
+			_roll_sent = torque(0) = _touch.damp(_roll_pid, rates(0));
 		}
 
 		const bool selected = !_switch || switch_selected(flying && height_ok, dt);
@@ -129,13 +136,13 @@ public:
 		// X500 base inertia approximation. The reference is piecewise constant.
 		const float drift = (.04f - .02166667f) / .02166667f * rates(0) * rates(2);
 		auto result = _core.step({dt, reference.theta() - actual.theta(), rates(1), accel,
-						drift, pid, ca.unallocated_torque[1], valid, reference.theta(), _direct_stick}, _apply);
+						drift, pid, ca.unallocated_torque[1], valid, reference.theta(), _direct_stick, _switch}, _apply);
 
 		if (_switch) {
 			const float roll_error = reference.phi() - actual.phi();
 			const float roll_drift = -(.04f - .02166667f) / .02166667f * rates(1) * rates(2);
 			auto roll = _roll.step({dt, roll_error, rates(0), angular_accel(0), roll_drift, _roll_pid,
-					       ca.unallocated_torque[0], valid && fabsf(reference.phi()) < .17f, reference.phi(), _direct_stick}, true);
+					       ca.unallocated_torque[0], valid && fabsf(reference.phi()) < .17f, reference.phi(), _direct_stick, _switch}, true);
 			_roll_candidate = roll.candidate;
 			if (!result.running || !roll.running) {
 				// One axis rejected a sample. Return both axes to PX4 together.
@@ -159,6 +166,47 @@ public:
 	}
 
 private:
+	void update_mapping()
+	{
+		int32_t channel{}, mode{}, failsafe{};
+		if (param_get(_mapping, &channel) != 0 || param_get(param_find("RC_MAP_FLTMODE"), &mode) != 0
+		    || param_get(param_find("RC_MAP_FAILSAFE"), &failsafe) != 0 || channel == mode || channel == failsafe) {
+			channel = 0;
+		}
+		if (_channel != channel) {
+			_selector = {};
+			_channel = channel;
+		}
+	}
+
+	float switch_value(const manual_control_setpoint_s &rc)
+	{
+		if (_channel <= 0) { return NAN; }
+		if (rc.data_source != manual_control_setpoint_s::SOURCE_RC) {
+			// Joystick extensions are a separate namespace from RC channels.
+			if (rc.data_source < manual_control_setpoint_s::SOURCE_MAVLINK_0
+			    || rc.data_source > manual_control_setpoint_s::SOURCE_MAVLINK_5
+			    || hrt_elapsed_time(&rc.timestamp_sample) >= 150000) { return NAN; }
+			const float aux[] {rc.aux1, rc.aux2, rc.aux3, rc.aux4, rc.aux5, rc.aux6};
+			return _channel >= 19 && _channel <= 24 ? aux[_channel - 19] : NAN;
+		}
+
+		// Use calibrated values, including channel reversal. Reject stale frames,
+		// unpopulated MAVLink override fields and channels used by other switches.
+		rc_channels_s channels{};
+		input_rc_s frame{};
+		const int index = _channel - 1;
+		if (index >= 18 || !_channels.copy(&channels) || channels.signal_lost
+		    || index >= channels.channel_count || hrt_elapsed_time(&channels.timestamp) >= 150000
+		    || !_receiver.copy(&frame) || frame.rc_lost || frame.rc_failsafe
+		    || index >= frame.channel_count || hrt_elapsed_time(&frame.timestamp_last_signal) >= 150000
+		    || frame.values[index] == 0 || frame.values[index] >= UINT16_MAX - 1) { return NAN; }
+		for (const auto mapped : channels.function) {
+			if (mapped == index) { return NAN; }
+		}
+		return channels.channels[index];
+	}
+
 	bool switch_selected(bool flying, float dt)
 	{
 		vehicle_status_s s{};
@@ -169,17 +217,16 @@ private:
 				       || s.nav_state == vehicle_status_s::NAVIGATION_STATE_POSCTL)
 				   && _manual.copy(&rc) && rc.valid && rc.timestamp_sample != 0
 				   && hrt_elapsed_time(&rc.timestamp_sample) < 400000;
-		// rc_update republishes an unchanged stick value only every 300 ms.
-		// Use the underlying receiver clock to reject lost frames sooner.
-		if (fresh && rc.data_source == manual_control_setpoint_s::SOURCE_RC) {
-			input_rc_s frame{};
-			fresh = _receiver.copy(&frame) && !frame.rc_lost && !frame.rc_failsafe
-				&& hrt_elapsed_time(&frame.timestamp_last_signal) < 150000;
+		parameter_update_s update{};
+		if (_parameters.update(&update)) { update_mapping(); }
+		if (_source != rc.data_source) {
+			_selector = {};
+			_source = rc.data_source;
 		}
 		// Position mode generates attitude from the velocity loop. Do not
 		// amplify its rapid setpoint updates with direct-stick lead.
 		_direct_stick = fresh && s.nav_state != vehicle_status_s::NAVIGATION_STATE_POSCTL;
-		_aux = fresh ? rc.aux1 : NAN;
+		_aux = fresh ? switch_value(rc) : NAN;
 		_selected = _selector.step(fresh, _aux, dt);
 		return _selected;
 	}
@@ -192,7 +239,7 @@ private:
 		sensor_accel_s imu{};
 		_impact_az = NAN;
 
-		if (flying && pos.z_valid && pos.v_z_valid && fabsf(pos.z) < .35f
+		if (flying && pos.z_valid && pos.v_z_valid && pos.z > -.35f && pos.z < (_filter == 2 ? .65f : .35f)
 		    && hrt_elapsed_time(&pos.timestamp) < 100000
 		    && _status.copy(&status) && status.nav_state == vehicle_status_s::NAVIGATION_STATE_AUTO_LAND
 		    && !status.failsafe && hrt_elapsed_time(&status.timestamp) < 1000000
@@ -206,7 +253,7 @@ private:
 			}
 		}
 
-		return _touch.step(pid, dt, std::isfinite(_impact_az), pos.vz, _impact_az);
+		return _touch.step(pid, dt, std::isfinite(_impact_az), pos.vz, _impact_az, _filter == 2);
 	}
 
 	static int setting(const char *key, int fallback)
@@ -229,7 +276,7 @@ private:
 	// 23 raw-PID low-pass blend weight, 24 measured vertical specific force, 25 filter enabled,
 	// 26 post-impact integral reset (distinct from APE-active anti-windup).
 	// 27 roll PID, 28 sent roll, 29 roll candidate, 30 roll running,
-	// 31 selected AUX1 input, 32 switch request, 33 roll integral reset.
+	// 31 selected input, 32 switch request, 33 roll integral reset, 34 RC_MAP_APE_SW.
 	void record(float pid, const ApePitch::Result &r, float residual, bool flying, bool valid,
 		    float error, float accel, float dt)
 	{
@@ -251,7 +298,7 @@ private:
 				 reset_pitch_integral() ? 1.f : 0.f, _touch.weight(), _impact_az, static_cast<float>(_filter),
 				 _touch.reset_integral() ? 1.f : 0.f, _roll_pid, _roll_sent,
 				 _roll_candidate, _roll.running() ? 1.f : 0.f, _aux, _selected ? 1.f : 0.f,
-				 reset_roll_integral() ? 1.f : 0.f};
+				 reset_roll_integral() ? 1.f : 0.f, static_cast<float>(_channel)};
 		std::memcpy(d.data, v, sizeof(v));
 		d.timestamp = hrt_absolute_time();
 		_debug.publish(d);
@@ -269,6 +316,11 @@ private:
 	float _impact_az{NAN};
 	int _filter{};
 	float _roll_pid{}, _roll_sent{};
+	param_t _mapping{PARAM_INVALID};
+	int32_t _channel{};
+	uint8_t _source{};
+	uORB::Subscription _parameters{ORB_ID(parameter_update)};
+	uORB::Subscription _channels{ORB_ID(rc_channels)};
 	uORB::Subscription _receiver{ORB_ID(input_rc)};
 	uORB::Subscription _manual{ORB_ID(manual_control_setpoint)};
 	orb_advert_t _message{};

@@ -1,0 +1,45 @@
+diff --git a/src/AutoPilotPlugins/PX4/PX4FlightModes.qml b/src/AutoPilotPlugins/PX4/PX4FlightModes.qml
+index 4ae0acbf9..cfc402a97 100644
+--- a/src/AutoPilotPlugins/PX4/PX4FlightModes.qml
++++ b/src/AutoPilotPlugins/PX4/PX4FlightModes.qml
+@@ -35,2 +35,6 @@ SetupPage {
+                 }
++                if (controller.parameterExists(-1, "RC_MAP_APE_SW")) {
++                    _switchNameList.push("RC_MAP_APE_SW")
++                    _switchTHList.push("")
++                }
+                 switchRepeater.model = _switchNameList
+@@ -150,2 +154,3 @@ SetupPage {
+
++                                            readonly property bool apeSwitch: modelData === "RC_MAP_APE_SW"
+                                             property string thFactName:     _switchTHList[index]
+@@ -157,3 +162,3 @@ SetupPage {
+                                             property int    swChannel:      swFact.rawValue - 1
+-                                            property bool   swActive:       swChannel < 0 ?
++                                            property bool   swActive:       apeSwitch || swChannel < 0 ?
+                                                                                 false :
+@@ -163,3 +168,3 @@ SetupPage {
+                                             QGCLabel {
+-                                                text:               swFact.shortDescription
++                                                text:               apeSwitch ? qsTr("APE roll / pitch") : swFact.shortDescription
+                                                 Layout.fillWidth:   true
+@@ -171,3 +176,18 @@ SetupPage {
+                                                 fact:                   swFact
+-                                                indexModel:             false
++                                                enabled:                !apeSwitch || !controller.vehicle.armed
++                                                indexModel:             apeSwitch
++                                                // Custom SITL parameters may be missing from the cached PX4 metadata.
++                                                model: {
++                                                    if (!apeSwitch) {
++                                                        return swFact.enumStrings
++                                                    }
++                                                    const channels = [qsTr("Unassigned")]
++                                                    for (let channel = 1; channel <= 18; ++channel) {
++                                                        channels.push(qsTr("Channel %1").arg(channel))
++                                                    }
++                                                    for (let aux = 1; aux <= 6; ++aux) {
++                                                        channels.push(qsTr("Joystick AUX %1").arg(aux))
++                                                    }
++                                                    return channels
++                                                }
+                                             }

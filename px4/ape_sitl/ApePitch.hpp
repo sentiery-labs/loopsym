@@ -17,13 +17,16 @@ public:
 
 	// Retain the sign of the current damping request instead of accumulating
 	// the impact in the slow filter. Unit slope for small corrections.
-	float damp(float pid) const
+	float damp(float pid, float roll_rate = 0.f) const
 	{
 		constexpr float knee = .029f;
-		return pid + _weight * (knee * tanhf(pid / knee) - pid);
+		// A one-sided impact can reverse the D term while the airframe
+		// is still rolling. Add rate braking only during the first 60 ms.
+		const float brake = .15f * roll_rate * fmaxf(0.f, 1.f - _elapsed / .060f);
+		return pid + _weight * (fmaxf(-knee, fminf(knee, pid - brake)) - pid);
 	}
 
-	float step(float pid, float dt, bool eligible, float vz, float az)
+	float step(float pid, float dt, bool eligible, float vz, float az, bool crawl = false)
 	{
 		if (!eligible || !std::isfinite(dt) || dt < .000125f || dt > .02f ||
 		    !std::isfinite(pid) || !std::isfinite(vz) || !std::isfinite(az)) {
@@ -32,14 +35,14 @@ public:
 		}
 
 		// Require an actual descent before the impact. vz is down-positive.
-		if (!_triggered && _descent > 0.f && az < -18.f) {
+		if (!_triggered && _descent > 0.f && az < (crawl ? -15.f : -18.f)) {
 			_triggered = true;
 		}
 
 		// A supported, stationary airframe cannot track further rotations.
 		// Resume integrating if it starts moving vertically again.
 		_on_support = _triggered && fabsf(vz) < .12f;
-		_descent = vz > .15f ? .15f : fmaxf(0.f, _descent - dt);
+		_descent = vz > (crawl ? .06f : .15f) ? .15f : fmaxf(0.f, _descent - dt);
 		if (!_triggered || _elapsed >= .32f) {
 			_filtered = pid;
 			_weight = 0.f;
@@ -98,6 +101,7 @@ public:
 		bool valid;
 		float reference{0.f};
 		bool direct_stick{false};
+		bool switched{false};
 	};
 
 	enum Reason { NORMAL, GATE, STALE, INVALID, NONFINITE, GAMMA, XI, HEIGHT };
@@ -185,7 +189,9 @@ public:
 		// integral is (Kp*lambda+Ki)/(Kp+Kd*lambda). Match MC_PITCH_P
 		// without scaling the measured rate, observer or validity checks.
 		constexpr float match = 6.5f * (6.f + .18f * 3.2f) / (6.f * 3.2f + .0001f);
-		const float error = _tuned ? match * s.error : s.error;
+		// Position has a velocity-loop reference and no stick lead.
+		const float slope = s.switched && !s.direct_stick ? 1.22f : 1.f;
+		const float error = _tuned ? match * slope * s.error : s.error;
 
 		for (int i = 0; i < n; ++i) {
 			const float q = _prev_q + (s.rate - _prev_q) * (static_cast<float>(i) / static_cast<float>(n));
@@ -213,9 +219,22 @@ public:
 		_prev_q = s.rate;
 		// Short setpoint lead on manual stick steps. This changes the applied
 		// command, so include it in the observer's command history.
-		_reference += (s.reference - _reference) * s.dt / (.050f + s.dt);
-		const float lead = s.direct_stick ? .55f * (s.reference - _reference) : 0.f;
-		const float candidate = (_x.v - s.drift) / _conversion + lead;
+		_reference += (s.reference - _reference) * s.dt / (.055f + s.dt);
+		const float lead = s.direct_stick ? .95f * (s.reference - _reference) : 0.f;
+		// Integrate allocated commands still in transit over the measured
+		// lag. On sigma=0 the acceleration slope vs rate is -(Kp+Kd*lambda)/Kd.
+		float pending_rate = 0.f;
+		if (s.switched) {
+			double end = _time;
+			for (int j = 1; j <= age; ++j) {
+				const auto &past = _history[(_head + max_delay - j) % max_delay];
+				pending_rate += _scale * past.value * static_cast<float>(end - past.time);
+				end = past.time;
+			}
+		}
+		constexpr float rate_gain = (6.f + .18f * 3.2f) / .18f;
+		const float brake = (s.direct_stick ? .68f : .85f) * rate_gain * pending_rate;
+		const float candidate = (_x.v - s.drift - brake) / _conversion + lead;
 		const float limited = bound(s.pid + bound(candidate - s.pid, .08f), 1.f);
 		_prev_output = apply ? limited : s.pid;
 		return {_prev_output, candidate, true, _x.gamma, _x.xi, NORMAL, cmd.value, static_cast<float>(_time - cmd.time)};

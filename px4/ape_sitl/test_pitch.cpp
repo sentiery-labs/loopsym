@@ -51,6 +51,23 @@ int main()
 	assert(filter.step(.2f, .004f, true, 0.f, NAN) == .2f);
 	assert(filter.weight() == 0.f && !filter.reset_integral());
 
+	// The slower crawl has its own descent and acceleration thresholds.
+	// Check the sign, duration and magnitude of the extra roll brake.
+	for (float sign : {-1.f, 1.f}) {
+		filter = {};
+		filter.step(0.f, .004f, true, .1f, -9.8f, true);
+		filter.step(0.f, .004f, true, .1f, -16.f, true);
+		assert(filter.weight() == 1.f);
+		assert(sign * filter.damp(0.f, sign * .1f) < -.01f);
+		assert(fabsf(filter.damp(sign * .5f, -sign * .2f)) < .03f);
+		for (int i = 0; i < 16; ++i) { filter.step(0.f, .004f, true, .01f, -10.f, true); }
+		assert(filter.damp(0.f, sign * .1f) == 0.f);
+	}
+	filter = {};
+	filter.step(0.f, .004f, true, .1f, -9.8f);
+	filter.step(0.f, .004f, true, .1f, -16.f);
+	assert(filter.weight() == 0.f);
+
 	using loopsym::ApePitch;
 	// The direct-stick lead must start without a kick and stay out of
 	// Position's attitude setpoint path. Use independent roll states.
@@ -66,7 +83,7 @@ int main()
 	const auto velocity_request = position.step(roll, true);
 	roll.direct_stick = true;
 	const auto stick_request = direct.step(roll, true);
-	assert(fabsf(stick_request.candidate - velocity_request.candidate - .55f * .04f * .05f / .054f) < 1.e-6f);
+	assert(fabsf(stick_request.candidate - velocity_request.candidate - .95f * .04f * .055f / .059f) < 1.e-6f);
 	roll.reference = NAN;
 	assert(!direct.step(roll, true).running && position.running());
 
@@ -107,6 +124,28 @@ int main()
 			s.rate += s.dt * s.acceleration;
 		}
 		assert(fabsf(angle) < .005f);
+	}
+
+	// With no setpoint change the only difference here is the rate still
+	// pending in the actuators. Use unequal time steps and a CA residual.
+	for (float sign : {-1.f, 1.f}) {
+		ApePitch classic, predictor;
+		assert(classic.configure(153.f, 7, 200.f, true));
+		assert(predictor.configure(153.f, 7, 200.f, true));
+		ApePitch::Sample sample{.004f, 0.f, 0.f, 0.f, 0.f, sign * .02f, sign * .005f, true, 0.f, true};
+		// Shadow holds the applied torque constant for this comparison.
+		float horizon = 0.f;
+		for (float dt : {.004f, .003f, .005f}) {
+			sample.dt = dt;
+			if (classic.running()) { horizon += dt; }
+			sample.switched = false;
+			const auto base = classic.step(sample, false);
+			sample.switched = true;
+			const auto adjusted = predictor.step(sample, false);
+			const float expected = .68f * (6.f + .18f * 3.2f) / .18f * 153.f * .015f * horizon / 200.f;
+			assert(fabsf(sign * (base.candidate - adjusted.candidate) - expected) < 1.e-6f);
+			assert(adjusted.output == sample.pid);
+		}
 	}
 
 	// Only the residual differs. Check that feedback reaches the observer.

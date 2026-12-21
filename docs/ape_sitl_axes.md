@@ -1,5 +1,7 @@
 # X500 SITL 양 축 착지 보정과 조종기 제어기 선택
 
+> **후속 시험**  [APE 토크 RMS, 비대칭 착지 및 QGC 채널 선택](ape_sitl_tx16s.md)에서 최신 설정과 검증 범위를 확인할 수 있다. 아래 AUX1 배정과 착륙 수치는 당시 버전의 기록이다.
+
 2026-12-21 · Ubuntu 22.04 · PX4 v1.16.0 `6ea3539` · Gazebo Harmonic 8.11 · `gz_x500`
 
 [실행과 RC 설정](../px4/ape_sitl/README.md#조종기로-롤피치-제어기-전환) · [이전 접지 시험](ape_sitl_contact.md) · [호버 보정](ape_sitl_ubuntu.md)

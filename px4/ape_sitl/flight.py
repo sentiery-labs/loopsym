@@ -56,6 +56,10 @@ def main():
         from contact import prepare, Recorder
         monitor = prepare()
     exercise = mode == "switch"
+    channel = int(os.environ.get("LOOPSYM_RC_CHANNEL", "6")) if exercise else 0
+    if exercise and not 5 <= channel <= 24:
+        raise SystemExit("Use RC 5..18 or joystick AUX 1..6 (19..24) for the scripted flight")
+    joystick = channel > 18
     accelerated = os.environ.get("LOOPSYM_FAST") == "1"
     if accelerated and not monitor:
         raise SystemExit("Fast mode needs the contact test world")
@@ -66,10 +70,10 @@ def main():
         if exercise:
             # Only scripted fly uses synthetic channel assignments. Interactive
             # switch mode uses the operator's normal PX4 mappings.
-            os.environ.update(PX4_PARAM_COM_RC_IN_MODE="0", PX4_PARAM_RC_CHAN_CNT="8",
+            os.environ.update(PX4_PARAM_COM_RC_IN_MODE="1" if joystick else "0", PX4_PARAM_RC_CHAN_CNT="18",
                               PX4_PARAM_RC_MAP_ROLL="1", PX4_PARAM_RC_MAP_PITCH="2",
                               PX4_PARAM_RC_MAP_THROTTLE="3", PX4_PARAM_RC_MAP_YAW="4",
-                              PX4_PARAM_RC_MAP_FLTMODE="0", PX4_PARAM_RC_MAP_AUX1="6")
+                              PX4_PARAM_RC_MAP_FLTMODE="0", PX4_PARAM_RC_MAP_APE_SW=str(channel))
         if accelerated:
             from contact import start_server
             start_server(monitor[0])
@@ -104,9 +108,17 @@ def main():
                         raise SystemExit("Aborted SITL flight: excessive tilt or nonfinite attitude")
                 if sticks and sim_ms is not None and sim_ms - rc_last >= 15:
                     roll, pitch, aux = sticks
-                    mav.mav.rc_channels_override_send(mav.target_system, mav.target_component,
-                                                      1500 + roll, 1500 + pitch, 1500, 1500,
-                                                      1500, aux, 1500, 1500)
+                    if joystick:
+                        # MANUAL_CONTROL uses normalized axes and extension bits 2..7.
+                        mav.mav.manual_control_send(mav.target_system, 2*pitch, 2*roll, 500, 0, 0,
+                                                    enabled_extensions=1 << (channel - 17),
+                                                    **{f"aux{channel-18}": 2*(aux-1500)})
+                    else:
+                        values = [1500] * 18
+                        values[0] += roll
+                        values[1] += pitch
+                        values[channel - 1] = aux
+                        mav.mav.rc_channels_override_send(mav.target_system, mav.target_component, *values)
                     rc_last = sim_ms
             if select.select([master], [], [], .004 if accelerated or exercise else .1)[0]:
                 block = os.read(master, 8192)
@@ -153,7 +165,7 @@ def main():
             sticks = (roll, pitch, aux) if aux else None
             start_ms = sim_ms
             hold(seconds)
-            segments.append((nav, name, start_ms, sim_ms, aux, roll, pitch))
+            segments.append((nav, name, start_ms, sim_ms, aux, roll, pitch, channel))
 
         sticks = (0, 0, 1000)
         hold(1)
@@ -214,10 +226,12 @@ def main():
                                          int((lat + math.degrees(dlat / 6378137.0)) * 1e7), int(lon * 1e7), math.nan)
                 mark(name)
                 hold(HOLD_S)
-            if exercise:
-                manual_test()
+            # Importing Gazebo bindings and subscribing can take >300 ms of
+            # simulated time at 4x. Do this before starting the RC stream.
             if monitor:
                 recorder = Recorder(*monitor)
+            if exercise:
+                manual_test()
             start = len(out)
             send("commander land")
             mark("land")
@@ -241,7 +255,7 @@ def main():
         events_path = monitor[0] / "segments.csv" if monitor else log.with_suffix(".csv")
         with events_path.open("x", newline="") as fh:
             writer = csv.writer(fh)
-            writer.writerow(["mode", "phase", "start_ms", "end_ms", "aux_pwm", "roll", "pitch"])
+            writer.writerow(["mode", "phase", "start_ms", "end_ms", "aux_pwm", "roll", "pitch", "channel"])
             writer.writerows(segments)
     if monitor:
         folder = monitor[0]

@@ -197,3 +197,37 @@ def test_first_normal_load_and_body_frame():
     assert hit["center_mm"] == pytest.approx(62.5)
     with pytest.raises(ValueError):
         first_contact(rows, 250, x=0, y=0, yaw=0)
+
+
+def test_switch_metadata_is_opt_in_and_preserves_edits(tmp_path, monkeypatch):
+    from px4.ape_sitl import prepare
+
+    src = tmp_path / prepare.MODULE / "mc_rate_control_params.c"
+    src.parent.mkdir(parents=True)
+    original = "/* PX4 */\n"
+    monkeypatch.setattr(prepare.subprocess, "check_output", lambda *args, **kw: original)
+    src.write_text(original)
+    prepare.install_mapping(tmp_path)
+    prepare.install_mapping(tmp_path)
+    code = src.read_text()
+    assert code.count("PARAM_DEFINE_INT32(RC_MAP_APE_SW, 0);") == 1
+    assert "RC_MAP_AUX1" not in code
+    for i in range(1, 19):
+        assert f"@value {i} Channel {i}\n" in code
+    for i in range(1, 7):
+        assert f"@value {18 + i} Joystick AUX {i}\n" in code
+    src.write_text(code + "// local changes\n")
+    with pytest.raises(ValueError, match="Unrecognized"):
+        prepare.install_mapping(tmp_path)
+    assert src.read_text().endswith("// local changes\n")
+
+
+def test_switch_band_rms():
+    np = pytest.importorskip("numpy")
+    pytest.importorskip("pyulog")
+    from px4.ape_sitl.verify_switch import torque_band_rms
+
+    t = np.arange(0, 2_000_000, 4000)
+    x = t * 2 * np.pi / 1e6
+    torque = .1 + .02 * np.cos(6 * x) + .035 * np.sin(30 * x)
+    assert torque_band_rms(t, torque) == pytest.approx(.02 / np.sqrt(2))

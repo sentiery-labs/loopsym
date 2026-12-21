@@ -1,5 +1,7 @@
 # Ubuntu SITL 결과 · PX4 v1.16.0 + Gazebo Harmonic gz_x500 (2026-12-20~21)
 
+> **후속 시험**  [APE 토크 RMS, 비대칭 착지 및 QGC 채널 선택](ape_sitl_tx16s.md)에서 최신 설정과 검증 범위를 확인할 수 있다. 아래 AUX1 배정과 착륙 수치는 당시 버전의 기록이다.
+
 > **후속 시험**  [롤·피치 착지 보정과 RC 스위치 전환](ape_sitl_axes.md)에서 Stabilized·Altitude·Position을 유지하며 두 축의 제어기를 따로 선택하는 방법과 반복 비행 결과를 확인할 수 있다.
 
 [첫 인계서](../CODEX_UBUNTU.md) 3~6절과 [후속 인계서](../CODEX_APE_SITL_NEXT.md)의 실행 기록이다. SITL만 사용했다.
