@@ -94,6 +94,10 @@ def test_hook_upgrade_accepts_only_legacy_overlay(tmp_path, monkeypatch):
     prepare.upgrade_overlay(tmp_path)
     assert src.read_text() == prepare.rate_overlay(original)
     assert src.read_text().count("_rate_control.resetIntegral(1);") == 1
+    assert src.read_text().count("_rate_control.resetIntegral(0);") == 1
+    src.write_text(prepare.rate_overlay(original, pitch_only=True))
+    prepare.upgrade_overlay(tmp_path)
+    assert src.read_text() == prepare.rate_overlay(original)
 
 
 def test_landing_overlay_scoped_idempotent_and_strict(tmp_path, monkeypatch):
@@ -143,7 +147,9 @@ def test_contact_recording_topics_ownership(monkeypatch, tmp_path):
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Linux SITL symbolic links")
-@pytest.mark.parametrize("gear,angle,count", [("rails", 0, 2), ("toe", .008, 2), ("heel", -.008, 2), ("pads", 0, 4)])
+@pytest.mark.parametrize("gear,angle,count", [
+    ("rails", 0, 2), ("toe", .008, 2), ("heel", -.008, 2),
+    ("left", 0, 2), ("right", 0, 2), ("pads", 0, 4)])
 def test_contact_model_separate_and_instrumented(tmp_path, gear, angle, count):
     import xml.etree.ElementTree as ET
     from px4.ape_sitl.contact import model
@@ -165,6 +171,10 @@ def test_contact_model_separate_and_instrumented(tmp_path, gear, angle, count):
     assert set(names) == {s.text for s in sdf.findall(".//sensor/contact/collision")}
     for node in sdf.findall(".//link/collision"):
         assert float(node.findtext("pose").split()[4]) == angle
+        if gear in ("left", "right"):
+            y, z = map(float, node.findtext("pose").split()[1:3])
+            lower = (y > 0) == (gear == "left")
+            assert z == pytest.approx(-.2205 if lower else -.2185)
         if gear == "pads":
             assert node.findtext("geometry/sphere/radius") == "0.0075"
 

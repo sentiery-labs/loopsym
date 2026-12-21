@@ -74,7 +74,8 @@ def load(path, *, ulog=None):
                                      "error", "accel", "dt", "limited", "gamma", "xi", "reason", "allocated",
                                      "age", "scale", "delay", "conversion", "gate", "tuned",
                                      "reset_i", "reset_requested", "touch_weight", "touch_az", "touch_enabled",
-                                     "touch_reset")):
+                                     "touch_reset", "roll_pid", "roll_sent", "roll_candidate", "roll_running",
+                                     "aux1", "switch_requested", "roll_reset")):
                 out[key] = d[f"data[{i}]"][select]
     return out
 

@@ -13,6 +13,9 @@
 #include <uORB/Publication.hpp>
 #include <uORB/Subscription.hpp>
 #include <uORB/topics/debug_array.h>
+#include <systemlib/mavlink_log.h>
+#include <uORB/topics/manual_control_setpoint.h>
+#include <uORB/topics/input_rc.h>
 #include <uORB/topics/sensor_accel.h>
 #include <uORB/topics/vehicle_status.h>
 #include <uORB/topics/control_allocator_status.h>
@@ -30,27 +33,34 @@ public:
 		const char *mode = std::getenv("LOOPSYM_APE_MODE");
 		const char *model = std::getenv("PX4_SIM_MODEL");
 		const bool x500 = model && (!std::strcmp(model, "gz_x500") || !std::strcmp(model, "x500"));
-		_apply = mode && !std::strcmp(mode, "pitch");
+		_switch = mode && !std::strcmp(mode, "switch");
+		_apply = _switch || (mode && !std::strcmp(mode, "pitch"));
 		_enabled = !vtol && x500 && mode && (_apply || !std::strcmp(mode, "shadow"));
-		_tuned = setting("LOOPSYM_APE_TUNED", 0);
+		_tuned = setting("LOOPSYM_APE_TUNED", _switch ? 1 : 0);
 		_scale = setting("LOOPSYM_APE_SCALE", _tuned ? 153 : 200);
 		_delay = setting("LOOPSYM_APE_DELAY", _tuned ? 7 : 0);
 		_conversion = setting("LOOPSYM_APE_CONVERSION", 200);
 		_gate = setting("LOOPSYM_APE_GATE", _tuned ? 1 : 0);
 		_reset_i = setting("LOOPSYM_APE_RESET_I", _tuned ? 1 : 0);
 
+		// X500 roll gain, measured from PID stick pulses at 28 ms lag.
+		// The roll conversion preserves the pitch conversion/gain ratio.
+		const bool roll_ok = !_switch || (_gate && _tuned && _reset_i
+						 && _roll.configure(111.f, _delay, 145.f, true, true));
+
 		if (_enabled && ((_tuned != 0 && _tuned != 1)
 				 || !_core.configure(static_cast<float>(_scale), _delay, static_cast<float>(_conversion), _tuned == 1)
+				 || !roll_ok
 				 || (_gate != 0 && _gate != 1) || (_reset_i != 0 && _reset_i != 1))) {
 			PX4_ERR("Invalid LOOPSYM_APE settings, using PID");
 			_enabled = false;
 		}
 
-		_filter = _enabled && _apply && _gate && setting("LOOPSYM_TOUCH_FILTER", 0) == 1;
+		_filter = _enabled && _apply && _gate ? setting("LOOPSYM_TOUCH_FILTER", 0) : 0;
 		PX4_INFO("LOOPSYM_TOUCH_FILTER=%d", int(_filter));
 		PX4_INFO("LOOPSYM_APE scale=%d delay=%d conversion=%d gate=%d tuned=%d reset_i=%d",
 			 _scale, _delay, _conversion, _gate, _tuned, _reset_i);
-		PX4_INFO("LOOPSYM_APE mode=%s", _enabled ? (_apply ? "pitch" : "shadow") : "off");
+		PX4_INFO("LOOPSYM_APE mode=%s", _enabled ? (_switch ? "switch" : (_apply ? "pitch" : "shadow")) : "off");
 
 		if (_enabled && !_apply) {
 			// Isolated 10-degree sample, never sent to the allocator.
@@ -69,8 +79,13 @@ public:
 		return _enabled && _apply && ((_reset_i && _core.running()) || (_filter && _touch.reset_integral()));
 	}
 
-	float update(float pid, const matrix::Vector3f &rates, float accel, uint64_t sample, bool flying)
+	bool reset_roll_integral() const { return (_switch && _roll.running()) || (_filter == 2 && _touch.reset_integral()); }
+
+	float update(matrix::Vector3f &torque, const matrix::Vector3f &rates, const matrix::Vector3f &angular_accel,
+		     uint64_t sample, bool flying)
 	{
+		const float pid = torque(1), accel = angular_accel(1);
+		_roll_pid = _roll_sent = torque(0);
 		if (!_enabled) { return pid; }
 
 		vehicle_attitude_s a{};
@@ -85,13 +100,20 @@ public:
 		const bool height_ok = !_gate || (_position.copy(&pos) && pos.z_valid
 						&& hrt_elapsed_time(&pos.timestamp) <= 100000 && pos.z < -.5f);
 
-		const float landed_pid = _filter ? landing_pid(pid, rates, dt, flying, pos) : pid;
+		float landed_pid = _filter ? landing_pid(pid, rates, dt, flying, pos) : pid;
+		if (_filter == 2 && _touch.weight() > 0.f) {
+			landed_pid = _touch.damp(pid);
+			_roll_sent = torque(0) = _touch.damp(_roll_pid);
+		}
 
-		if (!flying || !height_ok || !_att.copy(&a) || !_target.copy(&sp) || !_allocation.copy(&ca)
+		const bool selected = !_switch || switch_selected(flying && height_ok, dt);
+		if (!selected || !flying || !height_ok || !_att.copy(&a) || !_target.copy(&sp) || !_allocation.copy(&ca)
 		    || hrt_elapsed_time(&a.timestamp) > 50000 || hrt_elapsed_time(&sp.timestamp) > 150000
 		    || hrt_elapsed_time(&ca.timestamp) > 50000 || sp.reset_integral) {
 			const auto reason = !flying ? ApePitch::GATE : (!height_ok ? ApePitch::HEIGHT : ApePitch::STALE);
-			auto result = _core.stop(landed_pid, reason);
+			_roll.reset();
+			_roll_candidate = NAN;
+			auto result = _core.stop(landed_pid, selected ? reason : ApePitch::GATE);
 			result.candidate = NAN;
 			record(pid, result, NAN, flying, false, NAN, accel, dt);
 			return result.output;
@@ -106,8 +128,23 @@ public:
 				   && fabsf(reference.theta()) < .17f;
 		// X500 base inertia approximation. The reference is piecewise constant.
 		const float drift = (.04f - .02166667f) / .02166667f * rates(0) * rates(2);
-		const auto result = _core.step({dt, reference.theta() - actual.theta(), rates(1), accel,
-						drift, pid, ca.unallocated_torque[1], valid}, _apply);
+		auto result = _core.step({dt, reference.theta() - actual.theta(), rates(1), accel,
+						drift, pid, ca.unallocated_torque[1], valid, reference.theta(), _direct_stick}, _apply);
+
+		if (_switch) {
+			const float roll_error = reference.phi() - actual.phi();
+			const float roll_drift = -(.04f - .02166667f) / .02166667f * rates(1) * rates(2);
+			auto roll = _roll.step({dt, roll_error, rates(0), angular_accel(0), roll_drift, _roll_pid,
+					       ca.unallocated_torque[0], valid && fabsf(reference.phi()) < .17f, reference.phi(), _direct_stick}, true);
+			_roll_candidate = roll.candidate;
+			if (!result.running || !roll.running) {
+				// One axis rejected a sample. Return both axes to PX4 together.
+				_roll.reset();
+				if (result.running) { result = _core.stop(pid, roll.reason); }
+			} else {
+				_roll_sent = torque(0) = roll.output;
+			}
+		}
 
 		if (result.running && sample - _log_time >= 500000) {
 			_log_time = sample;
@@ -122,6 +159,31 @@ public:
 	}
 
 private:
+	bool switch_selected(bool flying, float dt)
+	{
+		vehicle_status_s s{};
+		manual_control_setpoint_s rc{};
+		bool fresh = flying && _status.copy(&s) && !s.failsafe && hrt_elapsed_time(&s.timestamp) < 1000000
+				   && (s.nav_state == vehicle_status_s::NAVIGATION_STATE_STAB
+				       || s.nav_state == vehicle_status_s::NAVIGATION_STATE_ALTCTL
+				       || s.nav_state == vehicle_status_s::NAVIGATION_STATE_POSCTL)
+				   && _manual.copy(&rc) && rc.valid && rc.timestamp_sample != 0
+				   && hrt_elapsed_time(&rc.timestamp_sample) < 400000;
+		// rc_update republishes an unchanged stick value only every 300 ms.
+		// Use the underlying receiver clock to reject lost frames sooner.
+		if (fresh && rc.data_source == manual_control_setpoint_s::SOURCE_RC) {
+			input_rc_s frame{};
+			fresh = _receiver.copy(&frame) && !frame.rc_lost && !frame.rc_failsafe
+				&& hrt_elapsed_time(&frame.timestamp_last_signal) < 150000;
+		}
+		// Position mode generates attitude from the velocity loop. Do not
+		// amplify its rapid setpoint updates with direct-stick lead.
+		_direct_stick = fresh && s.nav_state != vehicle_status_s::NAVIGATION_STATE_POSCTL;
+		_aux = fresh ? rc.aux1 : NAN;
+		_selected = _selector.step(fresh, _aux, dt);
+		return _selected;
+	}
+
 	float landing_pid(float pid, const matrix::Vector3f &rates, float dt, bool flying,
 			  const vehicle_local_position_s &pos)
 	{
@@ -166,9 +228,16 @@ private:
 	// 21 reset_i setting, 22 actual pitch integral reset request.
 	// 23 raw-PID low-pass blend weight, 24 measured vertical specific force, 25 filter enabled,
 	// 26 post-impact integral reset (distinct from APE-active anti-windup).
+	// 27 roll PID, 28 sent roll, 29 roll candidate, 30 roll running,
+	// 31 selected AUX1 input, 32 switch request, 33 roll integral reset.
 	void record(float pid, const ApePitch::Result &r, float residual, bool flying, bool valid,
 		    float error, float accel, float dt)
 	{
+		if (_switch && _announced != r.running) {
+			_announced = r.running;
+			const char *name = r.running ? "APE roll + pitch" : "PX4 PID";
+			mavlink_log_info(&_message, "Attitude: %s", name);
+		}
 		debug_array_s d{};
 		d.id = 1;
 		std::strncpy(d.name, "LOOPSYM", sizeof(d.name));
@@ -179,8 +248,10 @@ private:
 				 error, accel, dt, limited, r.gamma, r.xi, static_cast<float>(r.reason), r.allocated, r.age,
 				 static_cast<float>(_scale), static_cast<float>(_delay), static_cast<float>(_conversion),
 				 static_cast<float>(_gate), static_cast<float>(_tuned), static_cast<float>(_reset_i),
-				 reset_pitch_integral() ? 1.f : 0.f, _touch.weight(), _impact_az, _filter ? 1.f : 0.f,
-				 _touch.reset_integral() ? 1.f : 0.f};
+				 reset_pitch_integral() ? 1.f : 0.f, _touch.weight(), _impact_az, static_cast<float>(_filter),
+				 _touch.reset_integral() ? 1.f : 0.f, _roll_pid, _roll_sent,
+				 _roll_candidate, _roll.running() ? 1.f : 0.f, _aux, _selected ? 1.f : 0.f,
+				 reset_roll_integral() ? 1.f : 0.f};
 		std::memcpy(d.data, v, sizeof(v));
 		d.timestamp = hrt_absolute_time();
 		_debug.publish(d);
@@ -196,8 +267,15 @@ private:
 	uORB::Subscription _imu{ORB_ID(sensor_accel)};
 	TouchdownFilter _touch{};
 	float _impact_az{NAN};
-	bool _filter{false};
-	ApePitch _core{};
+	int _filter{};
+	float _roll_pid{}, _roll_sent{};
+	uORB::Subscription _receiver{ORB_ID(input_rc)};
+	uORB::Subscription _manual{ORB_ID(manual_control_setpoint)};
+	orb_advert_t _message{};
+	AuxSwitch _selector{};
+	bool _switch{}, _selected{}, _announced{}, _direct_stick{};
+	float _aux{NAN}, _roll_candidate{NAN};
+	ApePitch _core{}, _roll{};
 	uint64_t _sample{}, _log_time{};
 	bool _enabled{false}, _apply{false};
 };

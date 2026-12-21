@@ -5,6 +5,23 @@
 
 int main()
 {
+	loopsym::AuxSwitch aux;
+	// Starting high or recovering high must never engage APE.
+	for (int i = 0; i < 100; ++i) { assert(!aux.step(true, 1.f, .004f)); }
+	assert(!aux.step(true, -1.f, .004f));
+	for (int i = 0; i < 19; ++i) { assert(!aux.step(true, 1.f, .004f)); }
+	assert(!aux.step(true, .1f, .004f));
+	for (int i = 0; i < 19; ++i) { assert(!aux.step(true, 1.f, .004f)); }
+	assert(aux.step(true, 1.f, .004f));
+	assert(!aux.step(true, -1.f, .004f));
+	for (int i = 0; i < 21; ++i) { aux.step(true, 1.f, .004f); }
+	assert(aux.step(true, .9f, .004f));
+	assert(!aux.step(false, .9f, .004f));
+	for (int i = 0; i < 100; ++i) { assert(!aux.step(true, 1.f, .004f)); }
+	assert(!aux.step(true, -1.f, .004f));
+	assert(!aux.step(true, NAN, .004f));
+	for (int i = 0; i < 100; ++i) { assert(!aux.step(true, 1.f, .004f)); }
+
 	// The optional landing response does nothing in cruise or without a
 	// preceding descent. A large vertical impulse starts one short filter.
 	loopsym::TouchdownFilter filter;
@@ -14,6 +31,9 @@ int main()
 	assert(filter.step(0.f, .004f, true, .3f, -9.8f) == 0.f);
 	float first = filter.step(-.25f, .004f, true, .3f, -70.f);
 	assert(first < 0.f && first > -.01f && filter.weight() == 1.f);
+	assert(fabsf(filter.damp(-.25f) + .029f) < .00001f);
+	assert(fabsf(filter.damp(.25f) - .029f) < .00001f);
+	assert(fabsf(filter.damp(.001f) - .001f) < .000001f);
 	assert(!filter.reset_integral());
 	for (int i = 0; i < 85; ++i) {
 		const float before = filter.weight();
@@ -21,6 +41,7 @@ int main()
 		assert(filter.weight() <= before && filter.reset_integral());
 	}
 	assert(filter.weight() == 0.f);
+	assert(filter.damp(.12f) == .12f);
 	assert(filter.step(.2f, .004f, true, -.4f, -40.f) == .2f);
 	assert(!filter.reset_integral());
 	assert(filter.step(.1f, .004f, false, 0.f, -9.8f) == .1f);
@@ -31,6 +52,24 @@ int main()
 	assert(filter.weight() == 0.f && !filter.reset_integral());
 
 	using loopsym::ApePitch;
+	// The direct-stick lead must start without a kick and stay out of
+	// Position's attitude setpoint path. Use independent roll states.
+	ApePitch direct, position;
+	assert(direct.configure(111.f, 7, 145.f, true, true));
+	assert(position.configure(111.f, 7, 145.f, true, true));
+	ApePitch::Sample roll{.004f, .01f, 0.f, 0.f, 0.f, .004f, 0.f, true, .01f, true};
+	assert(direct.step(roll, true).output == roll.pid);
+	roll.direct_stick = false;
+	assert(position.step(roll, true).output == roll.pid);
+	roll.reference += .04f;
+	roll.error += .04f;
+	const auto velocity_request = position.step(roll, true);
+	roll.direct_stick = true;
+	const auto stick_request = direct.step(roll, true);
+	assert(fabsf(stick_request.candidate - velocity_request.candidate - .55f * .04f * .05f / .054f) < 1.e-6f);
+	roll.reference = NAN;
+	assert(!direct.step(roll, true).running && position.running());
+
 	ApePitch c;
 	ApePitch::Sample s{.004f, .05f, 0.f, 0.f, 0.f, 0.f, 0.f, true};
 	assert(c.step(s, false).running);

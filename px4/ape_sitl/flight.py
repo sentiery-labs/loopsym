@@ -3,6 +3,7 @@
 Same scenario for every LOOPSYM_APE_MODE so the ULogs compare. Run through run.sh ... <mode> fly.
 """
 
+import csv
 import math
 import os
 from pathlib import Path
@@ -54,6 +55,7 @@ def main():
     if os.environ.get("LOOPSYM_CONTACT_DIR"):
         from contact import prepare, Recorder
         monitor = prepare()
+    exercise = mode == "switch"
     accelerated = os.environ.get("LOOPSYM_FAST") == "1"
     if accelerated and not monitor:
         raise SystemExit("Fast mode needs the contact test world")
@@ -61,6 +63,13 @@ def main():
     if child == 0:
         # Full-rate rate loop, actuator and debug_array (LOOPSYM record) topics in the ULog; no GCS link needed.
         os.environ.update(PX4_PARAM_SDLOG_PROFILE="57", PX4_PARAM_NAV_DLL_ACT="0")
+        if exercise:
+            # Only scripted fly uses synthetic channel assignments. Interactive
+            # switch mode uses the operator's normal PX4 mappings.
+            os.environ.update(PX4_PARAM_COM_RC_IN_MODE="0", PX4_PARAM_RC_CHAN_CNT="8",
+                              PX4_PARAM_RC_MAP_ROLL="1", PX4_PARAM_RC_MAP_PITCH="2",
+                              PX4_PARAM_RC_MAP_THROTTLE="3", PX4_PARAM_RC_MAP_YAW="4",
+                              PX4_PARAM_RC_MAP_FLTMODE="0", PX4_PARAM_RC_MAP_AUX1="6")
         if accelerated:
             from contact import start_server
             start_server(monitor[0])
@@ -72,8 +81,12 @@ def main():
     recorder = None
     sim_ms = None
 
+    sticks = None
+    rc_last = -100
+    segments = []
+
     def pump(seconds):
-        nonlocal out, sim_ms
+        nonlocal out, sim_ms, rc_last
         end = time.monotonic() + seconds
         while time.monotonic() < end:
             if mav is not None:
@@ -89,7 +102,13 @@ def main():
                     sim_ms = att.time_boot_ms
                     if not all(math.isfinite(x) and abs(x) < math.radians(35) for x in (att.pitch, att.roll)):
                         raise SystemExit("Aborted SITL flight: excessive tilt or nonfinite attitude")
-            if select.select([master], [], [], .005 if accelerated else .1)[0]:
+                if sticks and sim_ms is not None and sim_ms - rc_last >= 15:
+                    roll, pitch, aux = sticks
+                    mav.mav.rc_channels_override_send(mav.target_system, mav.target_component,
+                                                      1500 + roll, 1500 + pitch, 1500, 1500,
+                                                      1500, aux, 1500, 1500)
+                    rc_last = sim_ms
+            if select.select([master], [], [], .004 if accelerated or exercise else .1)[0]:
                 block = os.read(master, 8192)
                 if not block:
                     raise SystemExit("PX4 exited")
@@ -126,13 +145,48 @@ def main():
         events.append((name, time.monotonic()))
         print(f"{name} at {time.strftime('%H:%M:%S')}", flush=True)
 
+    def manual_test():
+        nonlocal sticks
+
+        def segment(name, seconds, aux, roll=0, pitch=0):
+            nonlocal sticks
+            sticks = (roll, pitch, aux) if aux else None
+            start_ms = sim_ms
+            hold(seconds)
+            segments.append((nav, name, start_ms, sim_ms, aux, roll, pitch))
+
+        sticks = (0, 0, 1000)
+        hold(1)
+        for nav in ("posctl", "altctl", "stabilized"):
+            mark(nav)
+            send("commander mode " + nav)
+            segment("neutral", .8, 1000)
+            for selection, pwm in (("pid", 1000), ("ape", 2000)):
+                segment(selection + "_settle", 1.0, pwm)
+                for axis in ("roll", "pitch"):
+                    for sign in (1, -1):
+                        value = sign * 80
+                        segment(selection + "_" + axis, .45, pwm, **{axis: value})
+                    segment(selection + "_" + axis + "_hold", .9, pwm)
+            segment("return", .8, 1000)
+            if nav == "posctl":
+                # Release on missing receiver frames without provoking COM_RC_LOSS_T.
+                segment("reselect", .45, 2000)
+                segment("refresh", .08, 1900)
+                segment("gap", .26, 0)
+                segment("inhibit", .50, 2000)
+                segment("low", .50, 1000)
+        send("commander mode posctl")
+        hold(2)
+
     ok = False
     try:
         with log.open("wb") as f:
             wait(r"model: x500_", 180)
             wait(rf"LOOPSYM_APE mode={mode}\b", 60)
-            if os.environ.get("LOOPSYM_TOUCH_FILTER") == "1":
-                wait(r"LOOPSYM_TOUCH_FILTER=1\b", 10)
+            touch = os.environ.get("LOOPSYM_TOUCH_FILTER", "0")
+            if touch != "0":
+                wait(rf"LOOPSYM_TOUCH_FILTER={touch}\b", 10)
             ulog = wait(r"Opened full log file: \./(log/\S+\.ulg)", 60).group(1)
             wait(r"home set", 60)
             pump(2 if accelerated else 5)
@@ -160,6 +214,8 @@ def main():
                                          int((lat + math.degrees(dlat / 6378137.0)) * 1e7), int(lon * 1e7), math.nan)
                 mark(name)
                 hold(HOLD_S)
+            if exercise:
+                manual_test()
             if monitor:
                 recorder = Recorder(*monitor)
             start = len(out)
@@ -181,12 +237,24 @@ def main():
     if not ok:
         print(out[-2500:])
         raise SystemExit(f"Flight incomplete. Check {log}")
+    if exercise:
+        events_path = monitor[0] / "segments.csv" if monitor else log.with_suffix(".csv")
+        with events_path.open("x", newline="") as fh:
+            writer = csv.writer(fh)
+            writer.writerow(["mode", "phase", "start_ms", "end_ms", "aux_pwm", "roll", "pitch"])
+            writer.writerows(segments)
     if monitor:
         folder = monitor[0]
         shutil.copy2(Path("build/px4_sitl_default/rootfs") / ulog, folder / "flight.ulg")
         shutil.copy2(log, folder / "px4.log")
         if not recorder or not recorder.first.is_file():
             raise SystemExit(f"No Gazebo contact samples in {folder}")
+        if exercise:
+            from verify_switch import verify, write_csv
+            tracking, timing = verify(folder)
+            write_csv(folder / "tracking.csv", tracking)
+            write_csv(folder / "switching.csv", timing)
+            print(f"Verified RC selection, tracking and signal gap in {folder}")
     print(f"PASS mode={mode} ulog=build/px4_sitl_default/rootfs/{ulog} console={log}")
 
 

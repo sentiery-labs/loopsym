@@ -28,7 +28,8 @@ def first_contact(rows, start, x, y, yaw):
         raise ValueError("Unexpected contact body order")
     lever = np.array([(float(r["x"]) - y) * np.sin(yaw) + (float(r["y"]) - x) * np.cos(yaw) for r in hit])
     fz = np.array([float(r["fz"]) for r in hit])
-    return dict(contact_us=stamp, points=len(hit), front=int(np.sum(lever > 0)), rear=int(np.sum(lever < 0)),
+    skids = {r["part"].split("_")[3] for r in hit if r["part"].startswith("base_link_collision_")}
+    return dict(contact_us=stamp, skids="+".join(sorted(skids)), points=len(hit), front=int(np.sum(lever > 0)), rear=int(np.sum(lever < 0)),
                 normal_N=fz.sum(), center_mm=1000 * np.average(lever, weights=fz),
                 penetration_mm=1000 * max(float(r["depth"]) for r in hit))
 
@@ -43,6 +44,11 @@ def analyze(folder, *, axes=None):
     h, l, full = (windows[k] for k in ("hover", "landing", "full"))
     land = f["windows"]["landing"][0]
     gt = topic(u, "vehicle_local_position_groundtruth")
+    def roll_angle(d):
+        w, x, y, z = (d[f"q[{i}]"] for i in range(4))
+        return np.degrees(np.arctan2(2 * (w*x + y*z), 1 - 2 * (x*x + y*y)))
+
+    att = topic(u, "vehicle_attitude")
     truth = topic(u, "vehicle_attitude_groundtruth")
     theta_gt = pitch_deg(*(truth[f"q[{i}]"] for i in range(4)))
     with (folder / "contact.csv").open() as fh:
@@ -89,6 +95,8 @@ def analyze(folder, *, axes=None):
 
     impact = (hit - 4000, hit + 160000)
     tq = topic(u, "vehicle_torque_setpoint")
+    raw_roll = tq["xyz[0]"]
+    roll_time = tq["timestamp"]
     if "dt_" in f:
         dbg = within(f["dt_"], f["windows"]["landing"])
         touch = f["touch_weight"] > 0
@@ -101,6 +109,11 @@ def analyze(folder, *, axes=None):
         stamps, ctrl, actual = np.intersect1d(f["dt_"][touch], f["tt"], return_indices=True)
         if len(stamps) != touch.sum() or not np.allclose(f["sent"][touch][ctrl], f["torque"][actual]):
             raise ValueError("Missing or mismatched filtered pitch command")
+        if np.any(f["touch_enabled"] == 2):
+            if not np.allclose(f["roll_sent"][touch][ctrl], tq["xyz[0]"][actual]):
+                raise ValueError("Mismatched filtered roll command")
+            raw_roll = f["roll_pid"]
+            roll_time = f["dt_"]
         raw = np.where(dbg, np.abs(f["pid"]), -1).argmax()
         raw_time = int(f["dt_"][raw])
         raw_pid = f["pid"][raw]
@@ -114,6 +127,17 @@ def analyze(folder, *, axes=None):
         touch_ms, touch_count, reset_count = None, 0, 0
         pid_at_peak = raw_pid
 
+    ri = np.where(within(roll_time, f["windows"]["landing"]), np.abs(raw_roll), -1).argmax()
+    rt = int(roll_time[ri])
+    rk = param["MC_ROLLRATE_K"]
+    row.update(raw_roll_pid=raw_roll[ri], raw_roll_ms=(rt-hit)/1000,
+               roll_p=rk * param["MC_ROLLRATE_P"] * (at(sp, "roll", rt) - at(v, "xyz[0]", rt)),
+               roll_i=at(integral, "rollspeed_integ", rt - 1),
+               roll_d=-rk * param["MC_ROLLRATE_D"] * at(v, "xyz_derivative[0]", rt),
+               roll_max=np.max(np.abs(roll_angle(att)[within(att["timestamp"], f["windows"]["landing"])])),
+               roll_gt_max=np.max(np.abs(roll_angle(truth)[within(truth["timestamp"], f["windows"]["landing"])])),
+               pitch_rate_80_160ms=maximum(v, "xyz[1]", (hit + 80000, hit + 160000)),
+               roll_rate_peak=maximum(v, "xyz[0]", impact))
     raw_p, raw_i, raw_d = terms(raw_time)
     row.update(raw_pid=raw_pid, raw_ms=(raw_time-hit)/1000, raw_p=raw_p, raw_d=raw_d, raw_i=raw_i,
                raw_sp=at(sp, "pitch", raw_time), raw_rate=at(v, "xyz[1]", raw_time),
@@ -190,7 +214,7 @@ def main():
         results.append(row)
         print(path.name, " ".join(f"{k}={row[k]:.4g}" for k in (
             "vz_mps", "front", "rear", "center_mm", "normal_N", "torque", "peak_ms",
-            "p", "d", "qdot_max", "motor_sat", "height_hover")))
+            "roll_torque", "theta_max", "roll_max", "p", "d", "qdot_max", "motor_sat", "height_hover")))
     if args.out:
         with args.out.open("w", newline="") as fh:
             writer = csv.DictWriter(fh, fieldnames=list(results[0]))

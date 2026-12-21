@@ -20,7 +20,7 @@ def logging_topics():
     vehicle_control_mode trajectory_setpoint actuator_motors vehicle_torque_setpoint
     vehicle_thrust_setpoint rate_ctrl_status debug_array control_allocator_status
     vehicle_global_position home_position vehicle_imu vehicle_imu_status vehicle_odometry
-    vehicle_constraints sensor_gyro sensor_accel takeoff_status battery_status"""
+    vehicle_constraints sensor_gyro sensor_accel manual_control_setpoint input_rc"""
     data = "".join(f"{topic} 0 0\n" for topic in topics.split()).encode()
     path = Path("build/px4_sitl_default/etc/logging/logger_topics.txt")
     path.parent.mkdir(exist_ok=True)
@@ -40,8 +40,8 @@ def logging_topics():
 
 def model(src, dest, gear):
     """Shadow only x500_base for this Gazebo partition. Leave the PX4 model intact."""
-    if gear not in ("rails", "pads", "toe", "heel"):
-        raise ValueError("Expected rails, pads, toe or heel")
+    if gear not in ("rails", "pads", "toe", "heel", "left", "right"):
+        raise ValueError("Expected rails, pads, toe, heel, left or right")
     base = dest / "x500_base"
     base.mkdir(parents=True)
     shutil.copy2(src / "model.config", base / "model.config")
@@ -60,6 +60,13 @@ def model(src, dest, gear):
                 pose = rail.find("pose")
                 fields = pose.text.split()
                 fields[4] = "0.008" if gear == "toe" else "-0.008"
+                pose.text = " ".join(fields)
+            elif gear in ("left", "right"):
+                # Body FLU: positive Y is the left skid. Keep mean height unchanged.
+                pose = rail.find("pose")
+                fields = pose.text.split()
+                lower = (float(fields[1]) > 0) == (gear == "left")
+                fields[2] = str(float(fields[2]) + (-.001 if lower else .001))
                 pose.text = " ".join(fields)
             contacts.append(rail)
         else:

@@ -21,18 +21,25 @@ def insert(text, anchor, code):
     return text.replace(anchor, anchor + "\n#ifdef LOOPSYM_APE_SITL\n" + code + "\n#endif")
 
 
-def rate_overlay(text, *, legacy=False):
-    """Only pitch control in the SITL overlay may discard the unused PID integral."""
-    guard = "" if legacy else """
-\t\t\tif (_loopsym.reset_pitch_integral()) {
-\t\t\t\t_rate_control.resetIntegral(1);
-\t\t\t}"""
-    s = insert(text, "\t_controller_status_pub.advertise();", "\t_loopsym.init(vtol);")
-    s = insert(s, "\t\t\t\t_rate_control.update(rates, _rates_setpoint, angular_accel, dt, _maybe_landed || _landed);",
-               """\t\t\ttorque_setpoint(1) = _loopsym.update(torque_setpoint(1), rates, angular_accel(1), now,
+def rate_overlay(text, *, legacy=False, pitch_only=False):
+    """Update both torques together. Recognize both previous pitch-only hooks on upgrade."""
+    args = "torque_setpoint, rates, angular_accel"
+    if legacy or pitch_only:
+        args = "torque_setpoint(1), rates, angular_accel(1)"
+    call = f"""\t\t\ttorque_setpoint(1) = _loopsym.update({args}, now,
 \t\t\t\t_vehicle_control_mode.flag_armed && _vehicle_control_mode.flag_control_attitude_enabled
 \t\t\t\t&& !_landed && !_maybe_landed && !_param_mc_bat_scale_en.get()
-\t\t\t\t&& _vehicle_status.vehicle_type == vehicle_status_s::VEHICLE_TYPE_ROTARY_WING);""" + guard)
+\t\t\t\t&& _vehicle_status.vehicle_type == vehicle_status_s::VEHICLE_TYPE_ROTARY_WING);"""
+    if not legacy:
+        for axis, index in (("roll", 0), ("pitch", 1)):
+            if pitch_only and index == 0:
+                continue
+            call += f"""
+\t\t\tif (_loopsym.reset_{axis}_integral()) {{
+\t\t\t\t_rate_control.resetIntegral({index});
+\t\t\t}}"""
+    s = insert(text, "\t_controller_status_pub.advertise();", "\t_loopsym.init(vtol);")
+    s = insert(s, "\t\t\t\t_rate_control.update(rates, _rates_setpoint, angular_accel, dt, _maybe_landed || _landed);", call)
     return s
 
 
@@ -80,7 +87,7 @@ def upgrade_overlay(tree):
     updated = rate_overlay(original)
     if current == updated:
         return
-    if current != rate_overlay(original, legacy=True):
+    if current not in (rate_overlay(original, legacy=True), rate_overlay(original, pitch_only=True)):
         raise ValueError("Unrecognized rate controller edits. Choose a new integration directory.")
     source.write_text(updated, encoding="utf-8", newline="\n")
 

@@ -1,5 +1,7 @@
 # Ubuntu SITL 결과 · PX4 v1.16.0 + Gazebo Harmonic gz_x500 (2026-12-20~21)
 
+> **후속 시험**  [롤·피치 착지 보정과 RC 스위치 전환](ape_sitl_axes.md)에서 Stabilized·Altitude·Position을 유지하며 두 축의 제어기를 따로 선택하는 방법과 반복 비행 결과를 확인할 수 있다.
+
 [첫 인계서](../CODEX_UBUNTU.md) 3~6절과 [후속 인계서](../CODEX_APE_SITL_NEXT.md)의 실행 기록이다. SITL만 사용했다.
 
 **12월 21일 호버 보정 결과**  Gazebo SITL 28회를 진행했다. [보정 후 반복 비행](#보정-후-반복-비행)에서 호버와 재배치 기준을 충족했다. 이 단계에서는 접지 시 토크 피크가 남아 전체 통과 판정을 보류했다. 보정은 `LOOPSYM_APE_TUNED=1`로 켜며 기존 기본값을 유지했다.

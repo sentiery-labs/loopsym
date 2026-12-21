@@ -317,7 +317,7 @@ def export(model, dest):
 def sitl_package(dest, adapter):
     """Package the freshly generated header with the isolated SITL overlay."""
     files = ["ApeAdapter.hpp", "ApePitch.hpp", "prepare.py", "run.sh", "smoke.py", "flight.py", "contact.py",
-             "test_pitch.cpp", "README.md", "GeneratedApe.hpp"]
+             "verify_switch.py", "test_pitch.cpp", "README.md", "GeneratedApe.hpp"]
     with tarfile.open(dest / "ape-sitl.tar.gz", "x:gz") as archive:
         for name in files:
             source = (dest if name == "GeneratedApe.hpp" else adapter) / name

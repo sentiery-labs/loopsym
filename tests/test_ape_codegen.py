@@ -71,6 +71,7 @@ def test_edited_block_diagram_reaches_cpp_and_sitl(tmp_path, priority):
     with tarfile.open(dst / "ape-sitl.tar.gz") as archive:
         assert archive.extractfile("ape-sitl/GeneratedApe.hpp").read() == header
         assert archive.extractfile("ape-sitl/contact.py").read() == (SITL / "contact.py").read_bytes()
+        assert archive.extractfile("ape-sitl/verify_switch.py").read() == (SITL / "verify_switch.py").read_bytes()
     diagram = load_json(src)
     run(diagram)
     expected = motor_trace(diagram)
